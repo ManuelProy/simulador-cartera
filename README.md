@@ -16,6 +16,7 @@ pip install numpy pandas yfinance matplotlib
 python cartera.py --modo planificar     # calcula los pesos objetivo -> politica.json
 python cartera.py --modo rebalanceo     # lee la cartera real -> órdenes del mes
 python cartera.py --test                # comprueba que todo sigue cuadrando
+python cartera.py --rutas               # dónde lee y escribe cada fichero
 ```
 
 La primera vez en modo rebalanceo:

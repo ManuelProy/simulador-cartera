@@ -36,7 +36,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mtick
 
-RAIZ = os.path.dirname(os.path.abspath(__file__))
+try:
+    RAIZ = os.path.dirname(os.path.abspath(__file__))
+except NameError:          # pegado en una celda de Colab: no hay __file__
+    RAIZ = os.getcwd()
 RUTA_POLITICA = os.path.join(RAIZ, "politica.json")
 RUTA_ESTADO = os.path.join(RAIZ, "estado.json")
 RUTA_HISTORIAL = os.path.join(RAIZ, "historial.csv")
@@ -1373,6 +1376,32 @@ def validar_datos(activos):
     return not fallos
 
 
+def mostrar_rutas():
+    """Dónde busca el script cada fichero, para no adivinar."""
+    print("=" * 74)
+    print("RUTAS")
+    print("=" * 74)
+    print(f"  directorio del script : {RAIZ}")
+    print(f"  directorio de trabajo : {os.getcwd()}")
+    print(f"  intérprete            : {sys.executable}")
+    print()
+    for etiqueta, ruta in (
+        ("registro de fondos", RUTA_ACTIVOS),
+        ("política", RUTA_POLITICA),
+        ("estado de cartera", RUTA_ESTADO),
+        ("historial", RUTA_HISTORIAL),
+        ("gráficos", os.path.join(RAIZ, "graficos")),
+    ):
+        marca = "existe" if os.path.exists(ruta) else "no existe"
+        print(f"  {etiqueta:<20}{ruta}")
+        print(f"  {'':<20}[{marca}]")
+    if not os.path.exists(RUTA_ACTIVOS):
+        print("\n  Sin activos.json se usa el registro ACTIVOS incrustado en cartera.py.")
+        print("  Para crear uno editable: python cartera.py --plantilla")
+    print("\n  Todos los ficheros se leen y escriben en el directorio del script,")
+    print("  no en el directorio desde el que lo lanzas.")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Planificación y rebalanceo multi-activo")
     p.add_argument("--modo", choices=["planificar", "rebalanceo"], default="rebalanceo")
@@ -1385,6 +1414,8 @@ def main(argv=None):
     p.add_argument("--sin-graficos", action="store_true", dest="sin_graficos")
     p.add_argument("--validar", action="store_true",
                    help="comprueba cobertura de datos de cada fondo y sale")
+    p.add_argument("--rutas", action="store_true",
+                   help="muestra dónde se lee y escribe cada fichero")
     p.add_argument("--plantilla", action="store_true",
                    help="escribe activos.ejemplo.json para editar tus fondos")
     p.add_argument("--test", action="store_true", help="ejecuta los tests y sale")
@@ -1392,6 +1423,9 @@ def main(argv=None):
                    help="tests sin el de regresión (no reejecuta simulador.py)")
     args = p.parse_args(argv)
 
+    if args.rutas:
+        mostrar_rutas()
+        return
     if args.plantilla:
         escribir_plantilla()
         return
