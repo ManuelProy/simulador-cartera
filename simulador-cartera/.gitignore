@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+graficos/
+estado.json
+historial.csv
+activos.json
+activos.ejemplo.json

@@ -1,0 +1,1446 @@
+# -*- coding: utf-8 -*-
+"""
+Motor multi-activo de planificación y rebalanceo de cartera.
+
+Sustituye al modelo binario RF/RV de `simulador.py`, que se conserva como
+referencia y oráculo del test de regresión N=2.
+
+Dos modos de ejecución:
+    python cartera.py --modo planificar [--forzar]
+    python cartera.py --modo rebalanceo [--forzar] [--cerrar]
+    python cartera.py --test
+
+`planificar` simula y escribe `politica.json` (pesos objetivo, bandas, suelos).
+`rebalanceo` NO simula: lee `estado.json` + `politica.json` y emite las órdenes
+del mes. Esa separación es lo que evita que los pesos se muevan por ruido de
+bootstrap cada vez que se revisa la cartera.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from datetime import date, datetime
+
+import numpy as np
+import pandas as pd
+
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import matplotlib.ticker as mtick
+
+try:
+    RAIZ = os.path.dirname(os.path.abspath(__file__))
+except NameError:          # pegado en una celda de Colab: no hay __file__
+    RAIZ = os.getcwd()
+RUTA_POLITICA = os.path.join(RAIZ, "politica.json")
+RUTA_ESTADO = os.path.join(RAIZ, "estado.json")
+RUTA_HISTORIAL = os.path.join(RAIZ, "historial.csv")
+
+# ============================================================
+# 1. CONFIGURACIÓN TEMPORAL
+# ============================================================
+PERIODO = "M"                      # "M" mensual (operativa), "A" anual (regresión)
+SESIONES_POR_PERIODO = {"M": 21, "A": 252}[PERIODO]
+SESIONES_POR_ANIO = 252
+FACTOR_TIEMPO = SESIONES_POR_PERIODO / SESIONES_POR_ANIO
+
+HORIZONTE = {"M": 60, "A": 12}[PERIODO]   # mensual: 5 años; anual: 12 años
+N_PERIODOS_BLOQUE = SESIONES_POR_ANIO // SESIONES_POR_PERIODO
+
+V_INICIAL = 18_000.0
+PLAN_ANUAL = {0: 100.0, 1: 100.0, 2: 100.0}   # aportaciones por año natural
+TOTAL_COMPROMETIDO = V_INICIAL + sum(PLAN_ANUAL.values())
+
+# Suelos de riesgo, expresados sobre el capital comprometido
+P10_FLOOR_FRAC = 1.00
+TAIL_FLOOR_FRAC = 0.60
+
+COSTE_TRASPASO = 0.0
+BANDA_DEFECTO = 0.05
+DIAS_LIQUIDACION = 2
+
+# Cadencia de la política: solo se recalcula si vence o si cambian parámetros
+FREC_POLITICA_MESES = 3
+
+N_SIMS_EXPLORACION = 1_500
+N_CARTERAS_EXPLORACION = 600
+N_SIMS_FINAL = 10_000
+N_FINALISTAS = 12
+
+FECHA_INI, FECHA_FIN = "2000-01-01", "2025-01-01"
+VENTANA_COMUN_MINIMA = 500
+
+
+def sesiones_por_anio():
+    return SESIONES_POR_ANIO
+
+
+# ============================================================
+# 2. REGISTRO DE ACTIVOS
+# ============================================================
+# modo='precio': retorno total del ETF/fondo, block bootstrap directo.
+#   fx='EUR'      -> el precio ya está en EUR
+#   fx='convertir'-> precio en divisa; se convierte el retorno a EUR con EURUSD
+#   fx='cubierto' -> clase cubierta a EUR: se ignora la divisa
+#                (aproximación: se asume que la cobertura neutraliza el FX)
+# modo='tipos': renta fija paramétrica (carry - duración·Δy + ½·convexidad·Δy²)
+#                sobre una serie de tipos `ticker` en porcentaje (^FVX = 4.23).
+
+ACTIVOS = [
+    dict(id="RV_MUNDO",   nombre="MSCI World",        clase="RV", modo="precio",
+         ticker="IWDA.AS", moneda="USD", fx="convertir",
+         ter=0.0020, custodia=0.0, coste_op=0.0005, rotacion=0.05,
+         arrastre=0.0, w_min=0.0, w_max=0.80, ap_min=0.0, banda=0.05),
+    dict(id="RV_USA",     nombre="S&P 500",           clase="RV", modo="precio",
+         ticker="^GSPC",   moneda="USD", fx="convertir",
+         ter=0.0007, custodia=0.0, coste_op=0.0005, rotacion=0.05,
+         arrastre=0.0, w_min=0.0, w_max=0.60, ap_min=0.0, banda=0.05),
+    dict(id="RV_EUROPA",  nombre="DAX",               clase="RV", modo="precio",
+         ticker="EXS1.DE", moneda="EUR", fx="EUR",
+         ter=0.0016, custodia=0.0, coste_op=0.0005, rotacion=0.05,
+         arrastre=0.0, w_min=0.0, w_max=0.40, ap_min=0.0, banda=0.05),
+    dict(id="RV_EM",      nombre="Emergentes",        clase="RV", modo="precio",
+         ticker="EEM",     moneda="USD", fx="convertir",
+         ter=0.0070, custodia=0.0, coste_op=0.0005, rotacion=0.10,
+         arrastre=0.0, w_min=0.0, w_max=0.10, ap_min=0.0, banda=0.05),
+    dict(id="RF_IG_EUR",  nombre="Corp. IG euro",     clase="RF", modo="precio",
+         ticker="IEAC.AS", moneda="EUR", fx="EUR",
+         ter=0.0020, custodia=0.0, coste_op=0.0005, rotacion=0.10,
+         arrastre=0.0, w_min=0.0, w_max=0.60, ap_min=0.0, banda=0.05),
+    dict(id="RF_LINKER",  nombre="Ligado a inflación", clase="RF", modo="precio",
+         ticker="IBCI.AS", moneda="EUR", fx="EUR",
+         ter=0.0012, custodia=0.0, coste_op=0.0005, rotacion=0.10,
+         arrastre=0.0, w_min=0.0, w_max=0.40, ap_min=0.0, banda=0.05),
+    dict(id="RF_HY",      nombre="High yield",        clase="RF", modo="precio",
+         ticker="HYG",     moneda="USD", fx="convertir",
+         ter=0.0049, custodia=0.0, coste_op=0.0005, rotacion=0.15,
+         arrastre=0.0, w_min=0.0, w_max=0.25, ap_min=0.0, banda=0.05),
+]
+
+# Cartera del test de regresión: debe reproducir el modelo binario de simulador.py
+ACTIVOS_REGRESION = [
+    dict(id="RV", nombre="S&P 500",  clase="RV", modo="precio",
+         ticker="^GSPC", moneda="USD", fx="sin_convertir",
+         ter=0.0012, custodia=0.0, coste_op=0.0005, rotacion=0.10,
+         arrastre=0.0, w_min=0.0, w_max=1.0, ap_min=0.0, banda=BANDA_DEFECTO),
+    dict(id="RF", nombre="Bono 5y USA", clase="RF", modo="tipos",
+         ticker="^FVX", moneda="USD", fx="EUR", duracion=5.0, convexidad=25.0,
+         ter=0.0015, custodia=0.0, coste_op=0.0005, rotacion=0.15,
+         arrastre=0.0, w_min=0.0, w_max=1.0, ap_min=0.0, banda=BANDA_DEFECTO),
+]
+
+
+def gasto_anual(activo):
+    """Misma fórmula que el script binario: TER + custodia + fricción + fiscal."""
+    return (activo["ter"] + activo["custodia"]
+            + activo["coste_op"] * activo["rotacion"]
+            + activo["arrastre"])
+
+
+def ids(activos):
+    return [a["id"] for a in activos]
+
+
+def validar_registro(activos):
+    if not activos:
+        raise ValueError("el registro de activos está vacío")
+    vistos = set()
+    for a in activos:
+        for campo in ("id", "clase", "modo", "ticker", "fx"):
+            if campo not in a:
+                raise ValueError(f"activo {a.get('id')} sin campo '{campo}'")
+        if a["id"] in vistos:
+            raise ValueError(f"id duplicado: {a['id']}")
+        vistos.add(a["id"])
+        if a["modo"] not in ("precio", "tipos"):
+            raise ValueError(f"{a['id']}: modo inválido {a['modo']}")
+        if a["modo"] == "tipos" and "duracion" not in a:
+            raise ValueError(f"{a['id']}: modo 'tipos' requiere duración")
+        if a["clase"] not in ("RV", "RF"):
+            raise ValueError(f"{a['id']}: clase inválida {a['clase']}")
+    suma_min = sum(a["w_min"] for a in activos)
+    if suma_min > 1.0 + 1e-9:
+        raise ValueError(f"Σ w_min = {suma_min:.3f} > 1: no hay cartera factible")
+    return True
+
+
+# Registro editable sin tocar código: si existe activos.json, manda sobre ACTIVOS.
+RUTA_ACTIVOS = os.path.join(RAIZ, "activos.json")
+CAMPOS_OBLIGATORIOS = ("id", "nombre", "clase", "modo", "ticker", "moneda", "fx", "ter")
+CAMPOS_OPCIONALES = dict(custodia=0.0, coste_op=0.0, rotacion=0.0, arrastre=0.0,
+                         w_min=0.0, w_max=1.0, ap_min=0.0, banda=BANDA_DEFECTO,
+                         duracion=0.0, convexidad=0.0, isin="")
+
+
+def cargar_registro(ruta=RUTA_ACTIVOS):
+    """Registro de fondos: activos.json si existe, si no el de por defecto."""
+    if not os.path.exists(ruta):
+        return [dict(a) for a in ACTIVOS]
+    datos = cargar_json(ruta)
+    if not isinstance(datos, list) or not datos:
+        raise SystemExit(f"{ruta} debe contener una lista de fondos")
+    salida = []
+    for a in datos:
+        faltan = [c for c in CAMPOS_OBLIGATORIOS if c not in a]
+        if faltan:
+            raise SystemExit(f"fondo {a.get('id', '?')}: faltan campos {faltan}")
+        b = dict(CAMPOS_OPCIONALES)
+        b.update(a)
+        salida.append(b)
+    validar_registro(salida)
+    return salida
+
+
+def escribir_plantilla(ruta=None):
+    ruta = ruta or os.path.join(RAIZ, "activos.ejemplo.json")
+    guardar_json(ruta, ACTIVOS)
+    print(f"plantilla escrita: {ruta}")
+    print("Cópiala a activos.json y edita tus fondos. Mientras exista activos.json,")
+    print("el script ignora el registro ACTIVOS incrustado en el código.")
+    return ruta
+
+
+# ============================================================
+# 3. DESCARGA DE DATOS
+# ============================================================
+def _descargar_serie(ticker, ini, fin):
+    """Descarga una serie de cierre robusta a MultiIndex y a columnas vacías."""
+    if yf is None:
+        raise RuntimeError("yfinance no está instalado")
+    df = yf.download(ticker, start=ini, end=fin, progress=False, auto_adjust=True)
+    if df is None or df.empty:
+        raise ValueError(f"sin datos para {ticker}")
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    col = "Close" if "Close" in df.columns else df.columns[0]
+    s = df[col]
+    if isinstance(s, pd.DataFrame):
+        s = s.iloc[:, 0]
+    s = s.dropna()
+    if s.empty:
+        raise ValueError(f"serie vacía para {ticker}")
+    return s
+
+
+def descargar_activos(activos, ini=FECHA_INI, fin=FECHA_FIN, verbose=True):
+    """
+    Devuelve (retornos_eur, tipos, avisos).
+
+    retornos_eur: DataFrame diario (fechas × N) de retornos simples en EUR
+                  para modo='precio'; NaN en las columnas modo='tipos'.
+    tipos       : DataFrame diario (fechas × n_rf) de niveles decimales.
+    """
+    precios, niveles, monedas = {}, {}, {}
+    for a in activos:
+        s = _descargar_serie(a["ticker"], ini, fin)
+        if a["modo"] == "tipos":
+            niveles[a["id"]] = s / 100.0
+            if not 0.0 < float(niveles[a["id"]].mean()) < 0.20:
+                raise ValueError(
+                    f"{a['id']}: tipos fuera de rango "
+                    f"({niveles[a['id']].mean():.4f}). Revisa la escala de {a['ticker']}"
+                )
+        else:
+            precios[a["id"]] = s
+
+    # Divisa: una sola serie EURUSD, alineada por fecha
+    necesita_fx = any(a.get("fx") == "convertir" for a in activos)
+    fx = None
+    if necesita_fx:
+        fx = _descargar_serie("EURUSD=X", ini, fin)
+
+    # Índice común: intersección de todas las series usadas
+    indice_comun = None
+    for a in activos:
+        s = niveles[a["id"]] if a["modo"] == "tipos" else precios[a["id"]]
+        indice_comun = s.index if indice_comun is None else indice_comun.intersection(s.index)
+    if fx is not None:
+        indice_comun = indice_comun.intersection(fx.index)
+    indice_comun = indice_comun.sort_values()
+
+    avisos = []
+    if len(indice_comun) < VENTANA_COMUN_MINIMA:
+        raise ValueError(
+            f"ventana común demasiado corta: {len(indice_comun)} sesiones. "
+            "Algún activo empieza demasiado tarde; revisa el registro."
+        )
+
+    retornos = pd.DataFrame(index=indice_comun)
+    tipos = pd.DataFrame(index=indice_comun)
+    for a in activos:
+        if a["modo"] == "tipos":
+            # Columna presente pero vacía: mantiene la alineación con el
+            # registro para que rp[:, t, i] corresponda a activos[i].
+            retornos[a["id"]] = np.nan
+            tipos[a["id"]] = niveles[a["id"]].reindex(indice_comun)
+            continue
+        p = precios[a["id"]].reindex(indice_comun)
+        r = p.pct_change()
+        if a.get("fx") == "convertir":
+            f = fx.reindex(indice_comun)
+            r = (1.0 + r) / (1.0 + f.pct_change()) - 1.0
+        retornos[a["id"]] = r
+        nulos = int(r.isna().sum())
+        if nulos > 0.2 * len(r):
+            avisos.append(f"{a['id']}: {nulos} sesiones sin dato ({nulos/len(r):.1%})")
+        if float(r.abs().max()) > 0.5:
+            avisos.append(f"{a['id']}: retorno diario absurdo ({r.abs().max():.1%})")
+
+    retornos = retornos.iloc[1:]
+    tipos = tipos.iloc[1:]
+    return retornos, tipos, avisos
+
+
+def bloques_disjuntos(n_obs, sesiones=SESIONES_POR_ANIO):
+    return max(0, (n_obs - sesiones) // sesiones)
+
+
+# ============================================================
+# 4. BLOCK BOOTSTRAP DE BLOQUES COMUNES, TROCEADO POR PERIODO
+# ============================================================
+def _retorno_periodo(ret_diarios, sesiones):
+    """Retorno compuesto de las próximas `sesiones` sesiones, alineado en t."""
+    c = (1.0 + ret_diarios).cumprod()
+    return c.shift(-sesiones) / c - 1.0
+
+
+def bootstrap(retornos, tipos, n_periodos, n_sims, seed=42,
+              sesiones=SESIONES_POR_PERIODO, sesiones_bloque=SESIONES_POR_ANIO):
+    """
+    Remuestrea bloques de un año con el MISMO índice de fechas para todos los
+    activos (preserva correlaciones cruzadas) y devuelve la serie troceada por
+    periodo, no colapsada a un retorno anual.
+
+    Devuelve dict con:
+      'rp': (n_sims, n_periodos, N)  retorno de cada periodo por activo
+      'yt': (n_sims, n_periodos, n_rf)  nivel de tipos al inicio del periodo
+      'yn': (n_sims, n_periodos, n_rf)  nivel de tipos al final del periodo
+    """
+    r_per = _retorno_periodo(retornos, sesiones)
+    n_obs = len(retornos)
+    starts = np.arange(0, n_obs - sesiones_bloque, sesiones_bloque)
+    if len(starts) == 0:
+        raise ValueError(
+            f"serie demasiado corta: {n_obs} sesiones, se necesitan >{sesiones_bloque}"
+        )
+    periodos_por_bloque = sesiones_bloque // sesiones
+    n_bloques = int(np.ceil(n_periodos / periodos_por_bloque))
+
+    rng = np.random.default_rng(seed)
+    inicio = rng.choice(starts, size=(n_sims, n_bloques), replace=True)
+
+    # Índice temporal de cada periodo simulado
+    desplaz = np.arange(periodos_por_bloque) * sesiones
+    idx = (inicio[:, :, None] + desplaz[None, None, :]).reshape(n_sims, -1)
+    idx = idx[:, :n_periodos]
+    idx = np.clip(idx, 0, n_obs - sesiones - 1)
+
+    rp = r_per.loc[retornos.index[idx.reshape(-1)]].to_numpy().reshape(
+        n_sims, n_periodos, retornos.shape[1]
+    )
+    esc = {"rp": rp}
+    if tipos.shape[1] > 0:
+        y_vals = tipos.to_numpy()
+        idx_next = np.clip(idx + sesiones, 0, n_obs - 1)
+        esc["yt"] = y_vals[idx]
+        esc["yn"] = y_vals[idx_next]
+    return esc
+
+
+# ============================================================
+# 5. GESTIÓN DEL PERIODO CON N ACTIVOS
+# ============================================================
+def gestionar_periodo(V, w, ap, activos, coste=COSTE_TRASPASO):
+    """
+    Aportación sin ventas + rebalanceo por bandas, para N activos.
+
+    1. Reparte `ap` por déficit respecto al objetivo; el sobrante se prorratea
+       por peso. Si no hay déficit (cartera ya en objetivo) reparte por `w`.
+    2. Mueve, en neto, el importe que devuelve a objetivo a los activos fuera
+       de banda. Con N=2 esto es idéntico al traspaso binario del script previo.
+
+    Devuelve (V, compras, traspasos) con traspasos > 0 = recibido.
+    """
+    V = np.atleast_2d(np.asarray(V, dtype=float))
+    w = np.asarray(w, dtype=float).reshape(1, -1)
+    banda = np.array([a["banda"] for a in activos], dtype=float).reshape(1, -1)
+    if V.shape[1] != w.shape[1]:
+        raise ValueError(f"dimensiones incompatibles: V {V.shape} vs w {w.shape}")
+
+    total = V.sum(axis=1)
+
+    if ap > 0.0:
+        objetivo = (total + ap)[:, None] * w
+        deficit = np.maximum(0.0, objetivo - V)
+        suma_deficit = deficit.sum(axis=1, keepdims=True)
+        con_deficit = suma_deficit > 0.0
+        seguro = np.where(con_deficit, suma_deficit, 1.0)
+        factor = np.where(con_deficit, np.minimum(1.0, ap / seguro), 0.0)
+        compras = np.where(con_deficit, deficit * factor, ap * w)
+        sobrante = ap - compras.sum(axis=1, keepdims=True)
+        compras = compras + np.maximum(sobrante, 0.0) * w
+        V = V + compras
+    else:
+        compras = np.zeros_like(V)
+
+    total = V.sum(axis=1)
+    peso = V / np.maximum(total, 1e-12)[:, None]
+    desvio = peso - w
+
+    delta = w * total[:, None] - V              # >0 falta, <0 sobra
+    a_vender = np.where(desvio > banda, -delta, 0.0)
+    a_comprar = np.where(desvio < -banda, delta, 0.0)
+
+    total_vender = a_vender.sum(axis=1, keepdims=True)
+    total_comprar = a_comprar.sum(axis=1, keepdims=True)
+    movido = np.minimum(total_vender, total_comprar)
+
+    ratio_v = np.where(total_vender > 0.0, movido / np.where(total_vender > 0.0, total_vender, 1.0), 0.0)
+    ratio_c = np.where(total_comprar > 0.0, movido / np.where(total_comprar > 0.0, total_comprar, 1.0), 0.0)
+
+    traspasos = a_comprar * ratio_c * (1.0 - coste) - a_vender * ratio_v
+    V = V + traspasos
+
+    if np.any(V < -1e-9):
+        raise ValueError("saldo negativo tras el rebalanceo: revisa bandas y coste")
+    return np.maximum(V, 0.0), compras, traspasos
+
+
+def _meta(activos, esc):
+    n_rf = len([a for a in activos if a["modo"] == "tipos"])
+    col_tipos = {}
+    k = 0
+    for i, a in enumerate(activos):
+        if a["modo"] == "tipos":
+            col_tipos[i] = k
+            k += 1
+    return dict(
+        n=len(activos),
+        gastos=np.array([gasto_anual(a) for a in activos]),
+        duracion=np.array([a.get("duracion", 0.0) for a in activos]),
+        convexidad=np.array([a.get("convexidad", 0.0) for a in activos]),
+        es_tipos=np.array([a["modo"] == "tipos" for a in activos]),
+        col_tipos=col_tipos,
+        n_rf=n_rf,
+    )
+
+
+def retornos_periodo(m, esc, t):
+    """Matriz (n_sims, N) de retornos netos de gastos para el periodo t."""
+    S, N = esc["rp"].shape[0], m["n"]
+    r = np.empty((S, N))
+    r[:] = np.nan
+    r[:, ~m["es_tipos"]] = esc["rp"][:, t, ~m["es_tipos"]]
+    for i, k in m["col_tipos"].items():
+        yt = esc["yt"][:, t, k]
+        yn = esc["yn"][:, t, k]
+        dy = yn - yt
+        r[:, i] = (yt * FACTOR_TIEMPO - m["duracion"][i] * dy
+                   + 0.5 * m["convexidad"][i] * dy ** 2)
+    return r - m["gastos"] * FACTOR_TIEMPO
+
+
+def simular(w, esc, activos, aportaciones, V0=None, coste=COSTE_TRASPASO,
+            guardar=False):
+    """Trayectoria de una cartera para todos los escenarios a la vez."""
+    m = _meta(activos, esc)
+    S = esc["rp"].shape[0]
+    T = esc["rp"].shape[1]
+    V0v = (np.full(m["n"], V_INICIAL / m["n"]) if V0 is None
+           else np.asarray(V0, dtype=float).reshape(-1))
+    if V0v.size != m["n"]:
+        raise ValueError(f"V0 tiene {V0v.size} valores para {m['n']} activos")
+    V = np.tile(V0v, (S, 1))
+    traza = [] if guardar else None
+    for t in range(T):
+        if guardar:
+            V, compras, traspasos = gestionar_periodo(V, w, aportaciones[t], activos, coste)
+            traza.append((compras.copy(), traspasos.copy()))
+        else:
+            V, _, _ = gestionar_periodo(V, w, aportaciones[t], activos, coste)
+        r = retornos_periodo(m, esc, t)
+        if np.any(1.0 + r <= 0.0):
+            raise ValueError("retorno imposible: revisa duración y escala de tipos")
+        V = V * (1.0 + r)
+    final = V.sum(axis=1)
+    return (final, traza) if guardar else final
+
+
+def estadisticos(V_final):
+    n = len(V_final)
+    k5 = max(1, int(round(0.05 * n)))
+    ordenado = np.sort(V_final)
+    return dict(
+        E=float(V_final.mean()),
+        P10=float(np.percentile(V_final, 10)),
+        P50=float(np.percentile(V_final, 50)),
+        P90=float(np.percentile(V_final, 90)),
+        Min=float(V_final.min()),
+        CVaR5=float(ordenado[:k5].mean()),
+    )
+
+
+def aportaciones_por_periodo(horizonte=HORIZONTE):
+    ap = np.zeros(horizonte)
+    por_anio = N_PERIODOS_BLOQUE if PERIODO == "M" else 1
+    for anio, importe in PLAN_ANUAL.items():
+        for k in range(por_anio):
+            i = anio * por_anio + k
+            if i < horizonte:
+                ap[i] = importe / por_anio
+    return ap
+
+
+# ============================================================
+# 6. OPTIMIZACIÓN SOBRE EL SÍMPLEX
+# ============================================================
+LIMITES_CLASE = {"RV": (0.0, 1.0), "RF": (0.0, 1.0)}   # p. ej. RV: (0.50, 0.90)
+
+
+def _limites(activos):
+    mins = np.array([a["w_min"] for a in activos], dtype=float)
+    maxs = np.array([a["w_max"] for a in activos], dtype=float)
+    for clase, (lo, hi) in LIMITES_CLASE.items():
+        filas = np.array([a["clase"] == clase for a in activos])
+        if filas.any():
+            mins[filas] = np.maximum(mins[filas], lo / filas.sum())
+            maxs[filas] = np.minimum(maxs[filas], hi / filas.sum())
+    return mins, maxs
+
+
+def reparar(w, mins, maxs, iteraciones=200):
+    """Proyecta un vector de pesos al símplex respetando cotas por activo."""
+    w = np.clip(np.asarray(w, dtype=float), mins, maxs)
+    for _ in range(iteraciones):
+        s = w.sum()
+        if abs(s - 1.0) <= 1e-12:
+            return w
+        hueco = 1.0 - s
+        if hueco > 0:
+            cap = np.maximum(maxs - w, 0.0)
+        else:
+            cap = np.maximum(w - mins, 0.0)
+        if cap.sum() <= 1e-15:
+            return None
+        w = w + cap * (hueco / cap.sum())
+        w = np.clip(w, mins, maxs)
+    return w if abs(w.sum() - 1.0) <= 1e-9 else None
+
+
+def muestrear_pesos(activos, n, rng, centro=None, concentracion=1.0):
+    mins, maxs = _limites(activos)
+    N = len(activos)
+    salida, intentos = [], 0
+    while len(salida) < n and intentos < 200:
+        intentos += 1
+        lote = max(n, 50)
+        if centro is None:
+            crudo = rng.dirichlet(np.ones(N) * concentracion, size=lote)
+        else:
+            crudo = centro + rng.normal(0.0, concentracion, size=(lote, N))
+        for c in crudo:
+            r = reparar(c, mins, maxs)
+            if r is not None:
+                salida.append(r)
+                if len(salida) >= n:
+                    break
+    if not salida:
+        raise ValueError("no se pudo muestrear ninguna cartera factible")
+    return np.array(salida[:n])
+
+
+def evaluar(pesos, esc, activos, ap, V0=None):
+    """Matriz (n_carteras, n_sims) de valores finales."""
+    return np.vstack([simular(w, esc, activos, ap, V0) for w in pesos])
+
+
+def _factible(est, suelo_p10, suelo_cola):
+    return est["P10"] >= suelo_p10 and est["CVaR5"] >= suelo_cola
+
+
+def optimizar(activos, ap, V0, retornos, tipos, rng, verbose=True):
+    """
+    Dos etapas: exploración con pocas simulaciones y muchas carteras, y
+    recálculo de los finalistas con las simulaciones completas.
+    """
+    suelo_p10 = P10_FLOOR_FRAC * TOTAL_COMPROMETIDO
+    suelo_cola = TAIL_FLOOR_FRAC * TOTAL_COMPROMETIDO
+
+    esc_exp = bootstrap(retornos, tipos, HORIZONTE, N_SIMS_EXPLORACION, seed=1)
+    pesos = muestrear_pesos(activos, N_CARTERAS_EXPLORACION, rng)
+    V_exp = evaluar(pesos, esc_exp, activos, ap, V0)
+    est_exp = [estadisticos(v) for v in V_exp]
+    E_exp = np.array([e["E"] for e in est_exp])
+    fact_exp = np.array([_factible(e, suelo_p10, suelo_cola) for e in est_exp])
+
+    if verbose:
+        print(f"  exploración: {len(pesos)} carteras × {N_SIMS_EXPLORACION:,} escenarios "
+              f"({int(fact_exp.sum())} factibles)")
+
+    # Finalistas: borde agresivo, cartera central, y las mejores por E[V]
+    orden = np.argsort(-E_exp)
+    elegidos = list(orden[:N_FINALISTAS])
+    if fact_exp.any():
+        borde = int(np.where(fact_exp)[0][np.argmax(E_exp[fact_exp])])
+        elegidos.insert(0, borde)
+        central = pesos[fact_exp].mean(axis=0)
+        central = reparar(central, *_limites(activos))
+        if central is not None:
+            pesos = np.vstack([pesos, central])
+            elegidos.append(len(pesos) - 1)
+    elegidos = list(dict.fromkeys(elegidos))
+    finalistas = pesos[elegidos]
+
+    esc_fin = bootstrap(retornos, tipos, HORIZONTE, N_SIMS_FINAL, seed=2)
+    V_fin = evaluar(finalistas, esc_fin, activos, ap, V0)
+    est_fin = [estadisticos(v) for v in V_fin]
+    fact_fin = np.array([_factible(e, suelo_p10, suelo_cola) for e in est_fin])
+
+    if fact_fin.any():
+        i_opt = int(np.where(fact_fin)[0][np.argmax([e["E"] for e in est_fin])])
+    else:
+        i_opt = int(np.argmax([e["E"] for e in est_fin]))
+
+    return dict(pesos=finalistas, est=est_fin, fact=fact_fin, i_opt=i_opt,
+                V=V_fin, esc_fin=esc_fin, suelo_p10=suelo_p10,
+                suelo_cola=suelo_cola, esc_exp=esc_exp, E_exp=E_exp,
+                pesos_exp=pesos[:N_CARTERAS_EXPLORACION], est_exp=est_exp,
+                fact_exp=fact_exp)
+
+
+def regret_por_regimen(finalistas, activos, ap, V0, retornos, tipos,
+                       periodos, verbose=True):
+    """Minimax regret de cada finalista sobre varios regímenes históricos."""
+    E_reg = []
+    for nombre, ini, fin in periodos:
+        mask = (retornos.index >= ini) & (retornos.index <= fin)
+        sub = retornos[mask]
+        sub_t = tipos[mask]
+        nb = bloques_disjuntos(len(sub))
+        if len(sub) < VENTANA_COMUN_MINIMA:
+            if verbose:
+                print(f"  {nombre}: datos insuficientes ({len(sub)} sesiones), se omite")
+            continue
+        esc = bootstrap(sub, sub_t, HORIZONTE, max(500, N_SIMS_EXPLORACION // 2), seed=7)
+        E = np.array([simular(w, esc, activos, ap, V0).mean() for w in finalistas])
+        E_reg.append((nombre, E, nb))
+        if verbose:
+            aviso = "  ⚠️ pocos bloques independientes" if nb < 10 else ""
+            print(f"  {nombre}: {len(sub)} sesiones, {nb} bloques{aviso}")
+    if len(E_reg) < 2:
+        return None
+    matriz = np.vstack([e for _, e, _ in E_reg])          # (regímenes, finalistas)
+    mejor_ex_post = matriz.max(axis=1, keepdims=True)
+    regret = (mejor_ex_post - matriz).max(axis=0)          # (finalistas,)
+    return dict(regret=regret, por_regimen=matriz,
+                nombres=[n for n, _, _ in E_reg], bloques=[b for _, _, b in E_reg])
+
+
+# ============================================================
+# 7. POLÍTICA Y ESTADO (persistencia)
+# ============================================================
+def hash_parametros(activos):
+    payload = dict(
+        activos=[{k: a[k] for k in ("id", "modo", "ticker", "fx", "clase", "w_min", "w_max")}
+                 for a in activos],
+        periodo=PERIODO, horizonte=HORIZONTE,
+        suelos=[P10_FLOOR_FRAC, TAIL_FLOOR_FRAC],
+        limites=LIMITES_CLASE, ini=FECHA_INI, fin=FECHA_FIN,
+    )
+    blob = json.dumps(payload, sort_keys=True).encode()
+    return hashlib.sha256(blob).hexdigest()[:16]
+
+
+def cargar_json(ruta):
+    if not os.path.exists(ruta):
+        return None
+    with open(ruta, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def guardar_json(ruta, obj):
+    tmp = ruta + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, ruta)
+
+
+def politica_vigente(politica, activos, forzar=False):
+    if forzar or politica is None:
+        return False, "sin política previa" if politica is None else "forzado"
+    if politica.get("hash_parametros") != hash_parametros(activos):
+        return False, "han cambiado los parámetros de cálculo"
+    try:
+        edad = (date.today() - date.fromisoformat(politica["fecha_calculo"])).days / 30.44
+    except Exception:
+        return False, "fecha de cálculo ilegible"
+    if edad > FREC_POLITICA_MESES:
+        return False, f"política caducada ({edad:.1f} meses > {FREC_POLITICA_MESES})"
+    return True, f"política vigente de {politica['fecha_calculo']} ({edad:.1f} meses)"
+
+
+def escribir_politica(pesos_dict, activos, est, datos):
+    politica = dict(
+        fecha_calculo=date.today().isoformat(),
+        periodo=PERIODO,
+        horizonte_periodos=HORIZONTE,
+        hash_parametros=hash_parametros(activos),
+        cadencia_meses=FREC_POLITICA_MESES,
+        pesos=pesos_dict,
+        bandas={a["id"]: a["banda"] for a in activos},
+        limites={a["id"]: [a["w_min"], a["w_max"]] for a in activos},
+        suelos=dict(p10_frac=P10_FLOOR_FRAC, cola_frac=TAIL_FLOOR_FRAC,
+                    p10_eur=P10_FLOOR_FRAC * TOTAL_COMPROMETIDO,
+                    cola_eur=TAIL_FLOOR_FRAC * TOTAL_COMPROMETIDO),
+        estadisticos=est,
+        datos=datos,
+    )
+    guardar_json(RUTA_POLITICA, politica)
+    return politica
+
+
+def cargar_politica(activos, requerida=True):
+    pol = cargar_json(RUTA_POLITICA)
+    if pol is None:
+        if requerida:
+            raise SystemExit(
+                "No existe politica.json. Ejecuta primero:\n"
+                "    python cartera.py --modo planificar"
+            )
+        return None
+    ids_pol = set(pol.get("pesos", {}))
+    ids_act = set(ids(activos))
+    if ids_pol != ids_act:
+        raise SystemExit(
+            f"politica.json no casa con el registro de activos.\n"
+            f"  en política: {sorted(ids_pol)}\n  en registro: {sorted(ids_act)}"
+        )
+    suma = sum(pol["pesos"].values())
+    if abs(suma - 1.0) > 1e-6:
+        raise SystemExit(f"los pesos de politica.json suman {suma:.6f}, no 1")
+    return pol
+
+
+def cargar_estado(activos, requerida=True):
+    est = cargar_json(RUTA_ESTADO)
+    if est is None:
+        if requerida:
+            raise SystemExit(
+                "No existe estado.json con la cartera real.\n"
+                "Créalo a partir de la política con:\n"
+                "    python cartera.py --modo rebalanceo --init-estado\n"
+                "o edítalo a mano: {fecha, aportacion_mes, fondos: {ID: {participaciones, vl}}}"
+            )
+        return None
+    faltan = set(ids(activos)) - set(est.get("fondos", {}))
+    sobran = set(est.get("fondos", {})) - set(ids(activos))
+    if faltan:
+        raise SystemExit(f"estado.json no tiene posición para: {sorted(faltan)}")
+    if sobran:
+        print(f"⚠️  estado.json tiene fondos fuera de la política: {sorted(sobran)}")
+    return est
+
+
+def valor_estado(estado, activos):
+    """Vector de valores por fondo (participaciones × VL)."""
+    V = []
+    for a in activos:
+        f = estado["fondos"][a["id"]]
+        if "valor" in f and f["valor"] is not None:
+            V.append(float(f["valor"]))
+        else:
+            V.append(float(f.get("participaciones", 0.0)) * float(f.get("vl", 0.0)))
+    return np.array(V)
+
+
+# ============================================================
+# 8. INFORMES
+# ============================================================
+def pesos_objetivo(politica, activos):
+    return np.array([politica["pesos"][a["id"]] for a in activos], dtype=float)
+
+
+def _renormalizar(w, mascara):
+    """Deja solo los activos de la máscara, repartiendo su peso hasta 1."""
+    w = np.asarray(w, dtype=float)
+    sub = w * mascara
+    total = sub.sum()
+    return sub / total if total > 1e-9 else None
+
+
+def _mezcla_clase(w, mascara, objetivo):
+    """Cartera con `objetivo` de peso en la máscara, proporcional a los pesos."""
+    dentro = _renormalizar(w, mascara)
+    fuera = _renormalizar(w, ~mascara)
+    if dentro is None or fuera is None:
+        return None
+    return dentro * objetivo + fuera * (1.0 - objetivo)
+
+
+def tabla_deriva(activos, V, w_obj, ap):
+    total = V.sum() + ap
+    peso = V / max(V.sum(), 1e-12)
+    filas = []
+    for i, a in enumerate(activos):
+        desvio_pp = (peso[i] - w_obj[i]) * 100.0
+        fuera = abs(peso[i] - w_obj[i]) > a["banda"]
+        filas.append(dict(fondo=a["id"], valor=V[i], peso=peso[i],
+                          objetivo=w_obj[i], desvio_pp=desvio_pp,
+                          banda=a["banda"] * 100.0,
+                          estado="REBALANCEAR" if fuera else "OK"))
+    return dict(filas=filas, total=total)
+
+
+def imprimir_deriva(tab, ap):
+    print("\n" + "=" * 84)
+    print("TABLA DE DERIVA")
+    print("=" * 84)
+    print(f"{'fondo':<12}{'valor':>12}{'peso':>9}{'objetivo':>10}"
+          f"{'desvío':>10}{'banda':>8}  estado")
+    for f in tab["filas"]:
+        print(f"{f['fondo']:<12}{f['valor']:>12,.2f}{f['peso']*100:>8.1f}%"
+              f"{f['objetivo']*100:>9.1f}%{f['desvio_pp']:>+9.1f}pp"
+              f"{f['banda']:>7.0f}%  {f['estado']}")
+    print(f"{'TOTAL':<12}{tab['total']:>12,.2f}   (aportación del mes: {ap:,.2f} €)")
+
+
+def calcular_ordenes(activos, estado_valor, w_obj, ap, coste=COSTE_TRASPASO):
+    V_post, compras, traspasos = gestionar_periodo(
+        estado_valor.reshape(1, -1), w_obj, ap, activos, coste
+    )
+    ordenes = []
+    for i, a in enumerate(activos):
+        c = float(compras[0, i])
+        t = float(traspasos[0, i])
+        if c > 0.01:
+            ordenes.append(dict(fondo=a["id"], operacion="APORTAR", importe=c))
+        if t > 0.01:
+            ordenes.append(dict(fondo=a["id"], operacion="TRASPASAR_A", importe=t))
+        elif t < -0.01:
+            ordenes.append(dict(fondo=a["id"], operacion="TRASPASAR_DESDE", importe=-t))
+    return ordenes, float(compras.sum()), float(np.abs(traspasos).sum() / 2.0)
+
+
+def imprimir_ordenes(ordenes, movido, coste, vls):
+    if not ordenes:
+        print("\n>>> SIN ACCIÓN: no hay aportación ni desviaciones fuera de banda.")
+        return
+    print("\n" + "=" * 84)
+    print("ÓRDENES DEL MES")
+    print("=" * 84)
+    print(f"{'fondo':<12}{'operación':<18}{'importe':>12}{'part. est.':>12}{'VL':>10}")
+    for o in ordenes:
+        vl = vls.get(o["fondo"])
+        part = f"{o['importe']/vl:>12,.4f}" if vl else f"{'—':>12}"
+        vl_txt = f"{vl:>10,.4f}" if vl else f"{'—':>10}"
+        print(f"{o['fondo']:<12}{o['operacion']:<18}{o['importe']:>12,.2f}{part}{vl_txt}")
+    print(f"\n  órdenes: {len(ordenes)}  |  traspasado: {movido:,.2f} €  "
+          f"|  coste estimado: {movido*coste:,.2f} €")
+    print(f"  liquidación: T+{DIAS_LIQUIDACION} (la aportación de este mes entra con VL posterior)")
+    print("  traspaso entre fondos en España: no tributa")
+
+
+def tabla_instrucciones(w, esc, activos, ap, V0, i_escenario):
+    """Reproduce el escenario mediano y devuelve la tabla de instrucciones."""
+    esc1 = {k: (v[i_escenario:i_escenario + 1] if hasattr(v, "shape") else v)
+            for k, v in esc.items()}
+    final, traza = simular(w, esc1, activos, ap, V0, guardar=True)
+    filas = []
+    for t, (compras, traspasos) in enumerate(traza):
+        fila = {"Periodo": t, "Aportación": ap[t]}
+        for i, a in enumerate(activos):
+            fila[f"Comprar_{a['id']}"] = float(compras[0, i])
+            fila[f"Trasp_{a['id']}"] = float(traspasos[0, i])
+        filas.append(fila)
+    return filas, float(final[0])
+
+
+def imprimir_instrucciones(filas, activos, final_mediano):
+    print("\n" + "=" * 100)
+    print(f"INSTRUCCIONES POR PERIODO (escenario mediano)  —  capital final {final_mediano:,.2f} €")
+    print("=" * 100)
+    cab = f"{'Per':>4}{'Aport.':>10}" + "".join(f"{a['id'][:9]:>11}" for a in activos)
+    print(cab + "   (compras > 0; traspasos con signo)")
+    for f in filas:
+        linea = f"{f['Periodo']:>4}{f['Aportación']:>10,.0f}"
+        for a in activos:
+            compra = f["Comprar_" + a["id"]]
+            trasp = f["Trasp_" + a["id"]]
+            importe = compra + trasp
+            linea += f"{importe:>11,.0f}" if abs(importe) > 0.5 else f"{'·':>11}"
+        print(linea)
+
+
+def graficar_carteras(resultado, activos, ruta):
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    fig, ax = plt.subplots(figsize=(11, 6), dpi=120)
+    est = resultado["est_exp"]
+    E = np.array([e["E"] for e in est])
+    C = np.array([e["CVaR5"] for e in est])
+    f = resultado["fact_exp"]
+    ax.scatter(C[~f], E[~f], s=8, alpha=0.25, color="#a0aec0", label="no factible")
+    ax.scatter(C[f], E[f], s=12, alpha=0.75, color="#2f855a", label="factible")
+    i = resultado["i_opt"]
+    ax.scatter([resultado["est"][i]["CVaR5"]], [resultado["est"][i]["E"]], s=160,
+               marker="*", color="#c53030", label="cartera elegida", zorder=5)
+    ax.axvline(resultado["suelo_cola"], color="#9b2c2c", ls="--", lw=1.2,
+               label=f"suelo CVaR 5% ({resultado['suelo_cola']:,.0f} €)")
+    ax.axhline(resultado["suelo_p10"], color="#dd6b20", ls="--", lw=1.2,
+               label=f"suelo P10 ({resultado['suelo_p10']:,.0f} €)")
+    ax.set_xlabel("CVaR 5% (€)")
+    ax.set_ylabel("E[V] (€)")
+    ax.set_title("Carteras evaluadas: riesgo de cola frente a valor esperado")
+    ax.yaxis.set_major_formatter(mtick.StrMethodFormatter("{x:,.0f}"))
+    ax.xaxis.set_major_formatter(mtick.StrMethodFormatter("{x:,.0f}"))
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(ruta)
+    plt.close(fig)
+    return ruta
+
+
+def graficar_pesos(w, activos, ruta, titulo="Pesos objetivo por fondo"):
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    fig, ax = plt.subplots(figsize=(9, 0.6 * len(activos) + 2), dpi=120)
+    y = np.arange(len(activos))
+    ax.barh(y, w * 100, color="#2b6cb0", alpha=0.85)
+    for i, a in enumerate(activos):
+        ax.plot([a["w_min"] * 100, a["w_max"] * 100], [i, i], color="#c53030",
+                lw=2, alpha=0.7)
+        ax.text(w[i] * 100 + 0.5, i, f"{w[i]*100:.1f}%", va="center", fontsize=9)
+    ax.set_yticks(y)
+    ax.set_yticklabels([a["id"] for a in activos])
+    ax.set_xlabel("peso (%)  —  línea roja: w_min / w_max")
+    ax.set_title(titulo)
+    ax.grid(axis="x", alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(ruta)
+    plt.close(fig)
+    return ruta
+
+
+def graficar_deriva(tab, ruta):
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    filas = tab["filas"]
+    fig, ax = plt.subplots(figsize=(9, 0.6 * len(filas) + 2), dpi=120)
+    y = np.arange(len(filas))
+    desv = np.array([f["desvio_pp"] for f in filas])
+    colores = ["#c53030" if f["estado"] == "REBALANCEAR" else "#2f855a" for f in filas]
+    ax.barh(y, desv, color=colores, alpha=0.85)
+    for i, f in enumerate(filas):
+        ax.plot([-f["banda"], f["banda"]], [i, i], color="#1a202c", lw=1.6, alpha=0.8)
+    ax.axvline(0, color="#1a202c", lw=1)
+    ax.set_yticks(y)
+    ax.set_yticklabels([f["fondo"] for f in filas])
+    ax.set_xlabel("desviación vs objetivo (pp)  —  línea negra: banda")
+    ax.set_title("Deriva actual frente a banda")
+    ax.grid(axis="x", alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(ruta)
+    plt.close(fig)
+    return ruta
+
+
+# ============================================================
+# 9. HISTORIAL E IDEMPOTENCIA
+# ============================================================
+COLUMNAS_HIST = ["fecha_revision", "politica_fecha", "pesos_antes",
+                 "n_ordenes", "importe_movido", "estado"]
+
+
+def leer_historial():
+    if not os.path.exists(RUTA_HISTORIAL):
+        return pd.DataFrame(columns=COLUMNAS_HIST)
+    return pd.read_csv(RUTA_HISTORIAL)
+
+
+def mes_actual():
+    return date.today().strftime("%Y-%m")
+
+
+def anotar_historial(pol, pesos, ordenes, movido, forzar=False, activos=None):
+    activos = activos if activos is not None else ACTIVOS
+    hist = leer_historial()
+    mes = mes_actual()
+    pendiente = hist[(hist["fecha_revision"] == mes) & (hist["estado"] == "pendiente")]
+    if not pendiente.empty and not forzar:
+        print(f"\n⚠️  Ya hay órdenes 'pendiente' para {mes}. No se reemiten "
+              f"(usa --forzar para duplicar, o --cerrar para marcarlas ejecutadas).")
+        return False
+    fila = dict(fecha_revision=mes, politica_fecha=pol["fecha_calculo"],
+                pesos_antes=json.dumps({a["id"]: round(float(v), 6)
+                                        for a, v in zip(activos, pesos)}),
+                n_ordenes=len(ordenes), importe_movido=round(movido, 2),
+                estado="pendiente")
+    hist = pd.concat([hist, pd.DataFrame([fila])], ignore_index=True)
+    hist.to_csv(RUTA_HISTORIAL, index=False)
+    return True
+
+
+def cerrar_mes():
+    hist = leer_historial()
+    if hist.empty:
+        print("historial vacío: no hay nada que cerrar")
+        return
+    ult = hist.index[-1]
+    if hist.loc[ult, "estado"] != "pendiente":
+        print("la última entrada del historial ya estaba cerrada")
+        return
+    hist.loc[ult, "estado"] = "ejecutado"
+    hist.to_csv(RUTA_HISTORIAL, index=False)
+    print(f"mes {hist.loc[ult, 'fecha_revision']} marcado como ejecutado")
+
+
+# ============================================================
+# 10. MODO PLANIFICAR
+# ============================================================
+PERIODOS_REGIMEN = [
+    ("2009-2014", "2009-01-01", "2014-12-31"),
+    ("2014-2019", "2014-01-01", "2019-12-31"),
+    ("2019-2024", "2019-01-01", "2024-12-31"),
+]
+
+
+def planificar(forzar=False, seed=42, graficos=True):
+    activos = cargar_registro()
+    validar_registro(activos)
+
+    print("=" * 84)
+    print("PLANIFICACIÓN MULTI-ACTIVO")
+    print("=" * 84)
+    previa = cargar_json(RUTA_POLITICA)
+    vigente, motivo = politica_vigente(previa, activos, forzar)
+    print(f"  política: {motivo}")
+    if vigente:
+        print("  No se recalcula: los pesos no deben moverse por ruido de bootstrap.")
+        print("  Usa --forzar para recalcular igualmente.")
+        return previa
+
+    retornos, tipos, avisos = descargar_activos(activos)
+    for a in avisos:
+        print(f"  ⚠️  {a}")
+    print(f"  activos: {len(activos)}  |  sesiones comunes: {len(retornos)}  "
+          f"({retornos.index[0].date()} → {retornos.index[-1].date()})")
+    print(f"  bloques independientes de 1 año: {bloques_disjuntos(len(retornos))}")
+    print(f"  periodo: {PERIODO} ({SESIONES_POR_PERIODO} sesiones)  |  "
+          f"horizonte: {HORIZONTE} periodos  |  sims: {N_SIMS_FINAL:,}")
+
+    ap = aportaciones_por_periodo()
+    n = len(activos)
+    V0 = np.full(n, V_INICIAL / n)
+    rng = np.random.default_rng(seed)
+
+    res = optimizar(activos, ap, V0, retornos, tipos, rng)
+    suelo_p10, suelo_cola = res["suelo_p10"], res["suelo_cola"]
+
+    print("\n" + "=" * 100)
+    print("FINALISTAS  (recalculados con las simulaciones completas)")
+    print("=" * 100)
+    print(f"{'#':>3}{'E[V]':>11}{'P10':>10}{'CVaR5':>10}{'P50':>11}{'P90':>11}"
+          f"{'RV':>7}  factible")
+    for i, e in enumerate(res["est"]):
+        rv = sum(p for p, a in zip(res["pesos"][i], activos) if a["clase"] == "RV")
+        marca = "OK" if res["fact"][i] else "--"
+        print(f"{i:>3}{e['E']:>11,.0f}{e['P10']:>10,.0f}{e['CVaR5']:>10,.0f}"
+              f"{e['P50']:>11,.0f}{e['P90']:>11,.0f}{rv*100:>6.0f}%  {marca}")
+
+    print(f"\n  suelos: P10 >= {suelo_p10:,.0f} €  y  CVaR 5% >= {suelo_cola:,.0f} €")
+    if not res["fact"].any():
+        print("  AVISO: ningún finalista respeta los suelos; se elige el de mayor E[V].")
+
+    i_opt = res["i_opt"]
+    w = res["pesos"][i_opt]
+    est_opt = res["est"][i_opt]
+
+    print("\n" + "=" * 84)
+    print("POLÍTICA ELEGIDA (máxima E[V] dentro de lo factible)")
+    print("=" * 84)
+    for a, p in zip(activos, w):
+        print(f"  {a['id']:<12}{a['nombre']:<22}{p*100:>6.1f}%   "
+              f"banda ±{a['banda']*100:.0f}%   gasto {gasto_anual(a)*100:.3f}%/año")
+    rv = sum(p for p, a in zip(w, activos) if a["clase"] == "RV")
+    print(f"  {'RV total':<12}{'':<22}{rv*100:>6.1f}%   RF total {100-rv*100:.1f}%")
+
+    # Referencias para juzgar si los suelos aprietan de verdad (Paso 10 del plan)
+    rf_mask = np.array([a["clase"] == "RF" for a in activos])
+    rv_mask = ~rf_mask
+    print("\n  Referencias para juzgar los suelos:")
+    for etiqueta, w_ref in (
+        ("100% RF", _renormalizar(w, rf_mask)),
+        ("60/40 (60% RV)", _mezcla_clase(w, rv_mask, 0.60)),
+        ("100% RV", _renormalizar(w, rv_mask)),
+    ):
+        if w_ref is None:
+            continue
+        e = estadisticos(simular(w_ref, res["esc_fin"], activos, ap, V0))
+        print(f"    {etiqueta:<16} E={e['E']:>9,.0f}  P10={e['P10']:>9,.0f}  "
+              f"CVaR5={e['CVaR5']:>9,.0f}")
+    n_fact = int(res["fact"].sum())
+    if n_fact == len(res["fact"]):
+        print("  AVISO: todos los finalistas son factibles; los suelos no están filtrando.")
+        print("         Súbelos (P10_FLOOR_FRAC / TAIL_FLOOR_FRAC) o léelos como cota,")
+        print("         no como restricción: la elección es solo máxima E[V].")
+
+    regret = regret_por_regimen(res["pesos"], activos, ap, V0, retornos, tipos,
+                                PERIODOS_REGIMEN)
+    if regret is not None:
+        print("\n  Minimax regret entre regímenes (criterio de robustez):")
+        for i, r in enumerate(regret["regret"]):
+            if res["fact"][i]:
+                print(f"    #{i}  regret máximo {r:>10,.0f} €  "
+                      f"(E[V] {res['est'][i]['E']:,.0f} €)")
+        elegibles = [i for i in range(len(res["pesos"])) if res["fact"][i]]
+        if elegibles:
+            i_rob = min(elegibles, key=lambda i: regret["regret"][i])
+            print(f"    cartera con menor regret: #{i_rob} "
+                  f"({'es la elegida' if i_rob == i_opt else 'alternativa más robusta'})")
+
+    datos = dict(desde=str(retornos.index[0].date()), hasta=str(retornos.index[-1].date()),
+                 sesiones=len(retornos), bloques=bloques_disjuntos(len(retornos)),
+                 n_sims=N_SIMS_FINAL, semilla=seed)
+    pol = escribir_politica({a["id"]: float(p) for a, p in zip(activos, w)},
+                            activos, est_opt, datos)
+    print(f"\n  politica.json escrito: {RUTA_POLITICA}")
+
+    final_all = res["V"][i_opt]
+    i_med = int(np.argmin(np.abs(final_all - np.median(final_all))))
+    filas, final_med = tabla_instrucciones(w, res["esc_fin"], activos, ap, V0, i_med)
+    imprimir_instrucciones(filas, activos, final_med)
+
+    if graficos:
+        for r in (graficar_carteras(res, activos, os.path.join(RAIZ, "graficos", "carteras.png")),
+                  graficar_pesos(w, activos, os.path.join(RAIZ, "graficos", "pesos.png"))):
+            print(f"  gráfico: {r}")
+    return pol
+
+
+# ============================================================
+# 11. MODO REBALANCEO
+# ============================================================
+def crear_estado_desde_politica(pol, activos):
+    V0 = np.full(len(activos), V_INICIAL / len(activos))
+    fondos = {}
+    for i, a in enumerate(activos):
+        vl = 100.0
+        fondos[a["id"]] = dict(participaciones=round(V0[i] / vl, 6), vl=vl,
+                               valor=round(float(V0[i]), 2))
+    estado = dict(fecha=date.today().isoformat(), aportacion_mes=0.0, fondos=fondos)
+    guardar_json(RUTA_ESTADO, estado)
+    print(f"estado.json creado con {V_INICIAL:,.0f} € a partes iguales (VL=100).")
+    print("Edítalo con tus participaciones y VL reales antes de operar.")
+    return estado
+
+
+def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True):
+    activos = cargar_registro()
+    validar_registro(activos)
+    if cerrar:
+        cerrar_mes()
+        return
+
+    print("=" * 84)
+    print(f"REVISIÓN DE CARTERA — {date.today().isoformat()}")
+    print("=" * 84)
+
+    pol = cargar_politica(activos)
+    vigente, motivo = politica_vigente(pol, activos)
+    print(f"  política: {motivo}")
+    if not vigente:
+        print("  AVISO: la política no está vigente; usa --modo planificar. "
+              "Se ejecuta la guardada.")
+
+    estado = cargar_estado(activos, requerida=not init_estado)
+    if init_estado:
+        estado = crear_estado_desde_politica(pol, activos)
+
+    V = valor_estado(estado, activos)
+    ap = float(estado.get("aportacion_mes", 0.0))
+    w_obj = pesos_objetivo(pol, activos)
+
+    tab = tabla_deriva(activos, V, w_obj, ap)
+    imprimir_deriva(tab, ap)
+
+    ordenes, comprado, movido = calcular_ordenes(activos, V, w_obj, ap)
+    vls = {a["id"]: float(estado["fondos"][a["id"]].get("vl", 0.0)) for a in activos}
+    imprimir_ordenes(ordenes, movido, COSTE_TRASPASO, vls)
+
+    if ordenes and abs(comprado - ap) > 0.01:
+        print(f"  AVISO: compras {comprado:,.2f} € != aportación {ap:,.2f} €")
+
+    if ordenes:
+        anotar_historial(pol, V / V.sum(), ordenes, movido, forzar, activos)
+
+    if graficos:
+        print(f"  gráfico: {graficar_deriva(tab, os.path.join(RAIZ, 'graficos', 'deriva.png'))}")
+
+
+# ============================================================
+# 12. TESTS
+# ============================================================
+def _toy(n=3, banda=0.05):
+    return [dict(id=f"A{i}", nombre=f"Activo {i}", clase="RV" if i < 2 else "RF",
+                 modo="precio", ticker="X", moneda="EUR", fx="EUR",
+                 ter=0.0, custodia=0.0, coste_op=0.0, rotacion=0.0, arrastre=0.0,
+                 w_min=0.0, w_max=1.0, ap_min=0.0, banda=banda) for i in range(n)]
+
+
+def _leer_referencia_binaria():
+    import re
+    import subprocess
+    env = dict(os.environ, MPLBACKEND="Agg")
+    r = subprocess.run([sys.executable, os.path.join(RAIZ, "simulador.py")],
+                       capture_output=True, text=True, env=env, timeout=1800)
+    if r.returncode != 0:
+        raise RuntimeError(f"simulador.py falló: {r.stderr[-500:]}")
+    patron = re.compile(r"^\s*75% \|\s*([\d,]+) \|\s*([\d,]+) \|\s*([\d,]+) \|"
+                        r"\s*([\d,]+) \|\s*([\d,]+) \|\s*([\d,]+)", re.M)
+    m = patron.search(r.stdout)
+    if not m:
+        raise RuntimeError("no se encontró la fila 75% en la salida de simulador.py")
+    v = [float(x.replace(",", "")) for x in m.groups()]
+    return dict(CVaR5=v[0], P5=v[1], P10=v[2], P50=v[3], P90=v[4], E=v[5])
+
+
+def test_regresion_n2(verbose=True):
+    """El motor en modo anual con 2 activos debe reproducir simulador.py."""
+    global PERIODO, SESIONES_POR_PERIODO, FACTOR_TIEMPO, HORIZONTE, N_PERIODOS_BLOQUE
+    previo = (PERIODO, SESIONES_POR_PERIODO, FACTOR_TIEMPO, HORIZONTE, N_PERIODOS_BLOQUE)
+    PERIODO, SESIONES_POR_PERIODO, FACTOR_TIEMPO = "A", 252, 1.0
+    HORIZONTE, N_PERIODOS_BLOQUE = 12, 1
+    try:
+        activos = ACTIVOS_REGRESION
+        retornos, tipos, _ = descargar_activos(activos)
+        esc = bootstrap(retornos, tipos, 12, N_SIMS_FINAL, seed=2,
+                        sesiones=252, sesiones_bloque=252)
+        ap = aportaciones_por_periodo(12)
+        V0 = np.array([9000.0, 9000.0])
+        nuevo = estadisticos(simular(np.array([0.75, 0.25]), esc, activos, ap, V0))
+        ref = _leer_referencia_binaria()
+        if verbose:
+            print(f"    referencia (simulador.py): E={ref['E']:,.0f} "
+                  f"P10={ref['P10']:,.0f} CVaR5={ref['CVaR5']:,.0f}")
+            print(f"    motor nuevo (cartera.py) : E={nuevo['E']:,.0f} "
+                  f"P10={nuevo['P10']:,.0f} CVaR5={nuevo['CVaR5']:,.0f}")
+        fallos = []
+        for clave in ("E", "P10", "CVaR5"):
+            dif = abs(nuevo[clave] - ref[clave]) / ref[clave]
+            if verbose:
+                print(f"    {clave:<6} diferencia relativa: {dif:.2%}")
+            if dif > 0.05:
+                fallos.append(f"{clave} difiere {dif:.1%} (>5%)")
+        return fallos
+    finally:
+        PERIODO, SESIONES_POR_PERIODO, FACTOR_TIEMPO, HORIZONTE, N_PERIODOS_BLOQUE = previo
+
+
+def run_tests(con_regresion=True):
+    resultados = []
+
+    def check(nombre, fn):
+        try:
+            fallos = fn() or []
+            resultados.append((nombre, not fallos, "; ".join(fallos) if fallos else ""))
+        except Exception as e:
+            resultados.append((nombre, False, f"{type(e).__name__}: {e}"))
+
+    def t_conservacion():
+        a = _toy(3)
+        V = np.array([[6000.0, 3000.0, 1000.0]])
+        w = np.array([0.5, 0.3, 0.2])
+        V2, compras, _ = gestionar_periodo(V, w, 100.0, a, coste=0.0)
+        if abs(V2.sum() - (V.sum() + 100.0)) > 1e-6:
+            return [f"capital no conservado: {V2.sum():.6f}"]
+        if abs(compras.sum() - 100.0) > 1e-6:
+            return [f"compras {compras.sum():.6f} != 100"]
+        if np.any(V2 < 0):
+            return ["saldo negativo"]
+        return []
+
+    def t_sin_deriva():
+        a = _toy(3)
+        w = np.array([0.5, 0.3, 0.2])
+        ordenes, _, movido = calcular_ordenes(a, (w * 10000.0), w, 0.0)
+        return [] if not ordenes and movido == 0 else [f"esperaba SIN ACCIÓN: {ordenes}"]
+
+    def t_deriva_dispara():
+        a = _toy(3, banda=0.05)
+        w = np.array([0.5, 0.3, 0.2])
+        V = np.array([[6000.0, 3000.0, 1000.0]])    # A0 +10pp
+        _, _, trasp = gestionar_periodo(V, w, 0.0, a, coste=0.0)
+        if trasp[0, 0] >= 0:
+            return [f"A0 debería vender, traspaso={trasp[0,0]:.2f}"]
+        if abs(trasp[0, 0] + 1000.0) > 1e-6:
+            return [f"A0 debería devolver 1.000 €, devuelve {-trasp[0,0]:.2f}"]
+        return [] if abs(trasp.sum()) < 1e-6 else ["los traspasos no netean a cero"]
+
+    def t_dentro_de_banda():
+        a = _toy(3, banda=0.05)
+        w = np.array([0.5, 0.3, 0.2])
+        V = np.array([[5250.0, 2850.0, 1900.0]])    # A0 +2.5pp
+        _, _, trasp = gestionar_periodo(V, w, 0.0, a, coste=0.0)
+        return [] if np.allclose(trasp, 0) else [f"no debía traspasar: {trasp}"]
+
+    def t_reproducibilidad():
+        rng = np.random.default_rng(0)
+        base = rng.normal(0.01, 0.03, (200, 6, 2))
+        a = _toy(2)
+        ap = np.full(6, 10.0)
+        v1 = simular(np.array([0.6, 0.4]), {"rp": base}, a, ap)
+        v2 = simular(np.array([0.6, 0.4]), {"rp": base.copy()}, a, ap)
+        return [] if np.array_equal(v1, v2) else ["resultados distintos con la misma entrada"]
+
+    def t_registro_flexible():
+        for act in (_toy(2), _toy(4), _toy(5)):
+            w = np.full(len(act), 1.0 / len(act))
+            gestionar_periodo(np.full((1, len(act)), 1000.0), w, 50.0, act)
+        return []
+
+    def t_pesos_validos():
+        a = _toy(4)
+        P = muestrear_pesos(a, 200, np.random.default_rng(3))
+        if not np.allclose(P.sum(axis=1), 1.0, atol=1e-9):
+            return ["algún peso no suma 1"]
+        if np.any(P < -1e-12):
+            return ["pesos negativos"]
+        return []
+
+    check("conservación de capital y compras = aportación", t_conservacion)
+    check("cartera en objetivo → SIN ACCIÓN", t_sin_deriva)
+    check("desvío +10pp con banda 5% → traspaso exacto al objetivo", t_deriva_dispara)
+    check("desvío +2.5pp con banda 5% → no traspasa", t_dentro_de_banda)
+    check("reproducibilidad con la misma semilla", t_reproducibilidad)
+    check("registro con 2, 4 y 5 activos sin tocar el motor", t_registro_flexible)
+    check("pesos válidos (suman 1, no negativos)", t_pesos_validos)
+    if con_regresion:
+        check("regresión N=2 contra simulador.py", test_regresion_n2)
+
+    print("\n" + "=" * 72)
+    print("TESTS")
+    print("=" * 72)
+    for nombre, ok, detalle in resultados:
+        print(f"  {'OK ' if ok else 'FALLO'}  {nombre}" + (f"  → {detalle}" if detalle else ""))
+    fallos = [r for r in resultados if not r[1]]
+    print(f"\n  {len(resultados) - len(fallos)}/{len(resultados)} correctos")
+    if fallos:
+        raise SystemExit(1)
+
+
+# ============================================================
+# 13. PUNTO DE ENTRADA
+# ============================================================
+def validar_datos(activos):
+    """Tabla de cobertura por fondo antes de gastar tiempo en simular."""
+    print("=" * 80)
+    print("VALIDACIÓN DE DATOS")
+    print("=" * 80)
+    print(f"{'id':<12}{'ticker':<11}{'desde':<12}{'hasta':<12}{'sesiones':>9}{'bloques':>8}")
+    inicios, fallos = {}, []
+    for a in activos:
+        try:
+            s = _descargar_serie(a["ticker"], FECHA_INI, FECHA_FIN)
+            inicios[a["id"]] = s.index[0]
+            print(f"{a['id']:<12}{a['ticker']:<11}{str(s.index[0].date()):<12}"
+                  f"{str(s.index[-1].date()):<12}{len(s):>9}"
+                  f"{bloques_disjuntos(len(s)):>8}")
+        except Exception as e:
+            fallos.append(a["id"])
+            print(f"{a['id']:<12}{a['ticker']:<11}ERROR: {type(e).__name__}: {e}")
+
+    if fallos:
+        print(f"\n  sin datos: {fallos}. Revisa el ticker o usa un proxy con historia.")
+    if not inicios:
+        return False
+
+    limitante = max(inicios, key=inicios.get)
+    print(f"\n  el fondo que manda en la ventana común: {limitante} "
+          f"(empieza {inicios[limitante].date()})")
+    retornos, tipos, avisos = descargar_activos(activos)
+    for x in avisos:
+        print(f"  ⚠️  {x}")
+    nb = bloques_disjuntos(len(retornos))
+    print(f"  ventana común: {len(retornos)} sesiones "
+          f"({retornos.index[0].date()} → {retornos.index[-1].date()}), {nb} bloques de 1 año")
+    if nb < 10:
+        print(f"  ⚠️  solo {nb} bloques independientes: el bootstrap pierde sentido.")
+        print("     Opciones: ventana más larga (proxy con más historia), horizonte más")
+        print("     corto, o aceptar que el resultado es indicativo.")
+    return not fallos
+
+
+def mostrar_rutas():
+    """Dónde busca el script cada fichero, para no adivinar."""
+    print("=" * 74)
+    print("RUTAS")
+    print("=" * 74)
+    print(f"  directorio del script : {RAIZ}")
+    print(f"  directorio de trabajo : {os.getcwd()}")
+    print(f"  intérprete            : {sys.executable}")
+    print()
+    for etiqueta, ruta in (
+        ("registro de fondos", RUTA_ACTIVOS),
+        ("política", RUTA_POLITICA),
+        ("estado de cartera", RUTA_ESTADO),
+        ("historial", RUTA_HISTORIAL),
+        ("gráficos", os.path.join(RAIZ, "graficos")),
+    ):
+        marca = "existe" if os.path.exists(ruta) else "no existe"
+        print(f"  {etiqueta:<20}{ruta}")
+        print(f"  {'':<20}[{marca}]")
+    if not os.path.exists(RUTA_ACTIVOS):
+        print("\n  Sin activos.json se usa el registro ACTIVOS incrustado en cartera.py.")
+        print("  Para crear uno editable: python cartera.py --plantilla")
+    print("\n  Todos los ficheros se leen y escriben en el directorio del script,")
+    print("  no en el directorio desde el que lo lanzas.")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Planificación y rebalanceo multi-activo")
+    p.add_argument("--modo", choices=["planificar", "rebalanceo"], default="rebalanceo")
+    p.add_argument("--forzar", action="store_true",
+                   help="ignora caducidad de la política e idempotencia del historial")
+    p.add_argument("--cerrar", action="store_true", help="marca el mes como ejecutado")
+    p.add_argument("--init-estado", action="store_true", dest="init_estado",
+                   help="crea estado.json con la política actual")
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--sin-graficos", action="store_true", dest="sin_graficos")
+    p.add_argument("--validar", action="store_true",
+                   help="comprueba cobertura de datos de cada fondo y sale")
+    p.add_argument("--rutas", action="store_true",
+                   help="muestra dónde se lee y escribe cada fichero")
+    p.add_argument("--plantilla", action="store_true",
+                   help="escribe activos.ejemplo.json para editar tus fondos")
+    p.add_argument("--test", action="store_true", help="ejecuta los tests y sale")
+    p.add_argument("--test-rapido", action="store_true", dest="test_rapido",
+                   help="tests sin el de regresión (no reejecuta simulador.py)")
+    args = p.parse_args(argv)
+
+    if args.rutas:
+        mostrar_rutas()
+        return
+    if args.plantilla:
+        escribir_plantilla()
+        return
+    if args.validar:
+        validar_datos(cargar_registro())
+        return
+    if args.test or args.test_rapido:
+        run_tests(con_regresion=not args.test_rapido)
+        return
+    if args.modo == "planificar":
+        planificar(forzar=args.forzar, seed=args.seed, graficos=not args.sin_graficos)
+    else:
+        rebalanceo(forzar=args.forzar, init_estado=args.init_estado,
+                   cerrar=args.cerrar, graficos=not args.sin_graficos)
+
+
+if __name__ == "__main__":
+    main()
