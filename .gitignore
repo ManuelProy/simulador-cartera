@@ -3,3 +3,5 @@ __pycache__/
 graficos/
 estado.json
 historial.csv
+activos.json
+activos.ejemplo.json

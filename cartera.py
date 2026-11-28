@@ -146,13 +146,6 @@ def ids(activos):
     return [a["id"] for a in activos]
 
 
-def indice(activos, ident):
-    for i, a in enumerate(activos):
-        if a["id"] == ident:
-            return i
-    raise KeyError(f"activo desconocido: {ident}")
-
-
 def validar_registro(activos):
     if not activos:
         raise ValueError("el registro de activos está vacío")
@@ -174,6 +167,42 @@ def validar_registro(activos):
     if suma_min > 1.0 + 1e-9:
         raise ValueError(f"Σ w_min = {suma_min:.3f} > 1: no hay cartera factible")
     return True
+
+
+# Registro editable sin tocar código: si existe activos.json, manda sobre ACTIVOS.
+RUTA_ACTIVOS = os.path.join(RAIZ, "activos.json")
+CAMPOS_OBLIGATORIOS = ("id", "nombre", "clase", "modo", "ticker", "moneda", "fx", "ter")
+CAMPOS_OPCIONALES = dict(custodia=0.0, coste_op=0.0, rotacion=0.0, arrastre=0.0,
+                         w_min=0.0, w_max=1.0, ap_min=0.0, banda=BANDA_DEFECTO,
+                         duracion=0.0, convexidad=0.0, isin="")
+
+
+def cargar_registro(ruta=RUTA_ACTIVOS):
+    """Registro de fondos: activos.json si existe, si no el de por defecto."""
+    if not os.path.exists(ruta):
+        return [dict(a) for a in ACTIVOS]
+    datos = cargar_json(ruta)
+    if not isinstance(datos, list) or not datos:
+        raise SystemExit(f"{ruta} debe contener una lista de fondos")
+    salida = []
+    for a in datos:
+        faltan = [c for c in CAMPOS_OBLIGATORIOS if c not in a]
+        if faltan:
+            raise SystemExit(f"fondo {a.get('id', '?')}: faltan campos {faltan}")
+        b = dict(CAMPOS_OPCIONALES)
+        b.update(a)
+        salida.append(b)
+    validar_registro(salida)
+    return salida
+
+
+def escribir_plantilla(ruta=None):
+    ruta = ruta or os.path.join(RAIZ, "activos.ejemplo.json")
+    guardar_json(ruta, ACTIVOS)
+    print(f"plantilla escrita: {ruta}")
+    print("Cópiala a activos.json y edita tus fondos. Mientras exista activos.json,")
+    print("el script ignora el registro ACTIVOS incrustado en el código.")
+    return ruta
 
 
 # ============================================================
@@ -979,7 +1008,7 @@ PERIODOS_REGIMEN = [
 
 
 def planificar(forzar=False, seed=42, graficos=True):
-    activos = ACTIVOS
+    activos = cargar_registro()
     validar_registro(activos)
 
     print("=" * 84)
@@ -1109,7 +1138,7 @@ def crear_estado_desde_politica(pol, activos):
 
 
 def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True):
-    activos = ACTIVOS
+    activos = cargar_registro()
     validar_registro(activos)
     if cerrar:
         cerrar_mes()
@@ -1305,6 +1334,45 @@ def run_tests(con_regresion=True):
 # ============================================================
 # 13. PUNTO DE ENTRADA
 # ============================================================
+def validar_datos(activos):
+    """Tabla de cobertura por fondo antes de gastar tiempo en simular."""
+    print("=" * 80)
+    print("VALIDACIÓN DE DATOS")
+    print("=" * 80)
+    print(f"{'id':<12}{'ticker':<11}{'desde':<12}{'hasta':<12}{'sesiones':>9}{'bloques':>8}")
+    inicios, fallos = {}, []
+    for a in activos:
+        try:
+            s = _descargar_serie(a["ticker"], FECHA_INI, FECHA_FIN)
+            inicios[a["id"]] = s.index[0]
+            print(f"{a['id']:<12}{a['ticker']:<11}{str(s.index[0].date()):<12}"
+                  f"{str(s.index[-1].date()):<12}{len(s):>9}"
+                  f"{bloques_disjuntos(len(s)):>8}")
+        except Exception as e:
+            fallos.append(a["id"])
+            print(f"{a['id']:<12}{a['ticker']:<11}ERROR: {type(e).__name__}: {e}")
+
+    if fallos:
+        print(f"\n  sin datos: {fallos}. Revisa el ticker o usa un proxy con historia.")
+    if not inicios:
+        return False
+
+    limitante = max(inicios, key=inicios.get)
+    print(f"\n  el fondo que manda en la ventana común: {limitante} "
+          f"(empieza {inicios[limitante].date()})")
+    retornos, tipos, avisos = descargar_activos(activos)
+    for x in avisos:
+        print(f"  ⚠️  {x}")
+    nb = bloques_disjuntos(len(retornos))
+    print(f"  ventana común: {len(retornos)} sesiones "
+          f"({retornos.index[0].date()} → {retornos.index[-1].date()}), {nb} bloques de 1 año")
+    if nb < 10:
+        print(f"  ⚠️  solo {nb} bloques independientes: el bootstrap pierde sentido.")
+        print("     Opciones: ventana más larga (proxy con más historia), horizonte más")
+        print("     corto, o aceptar que el resultado es indicativo.")
+    return not fallos
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Planificación y rebalanceo multi-activo")
     p.add_argument("--modo", choices=["planificar", "rebalanceo"], default="rebalanceo")
@@ -1315,11 +1383,21 @@ def main(argv=None):
                    help="crea estado.json con la política actual")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--sin-graficos", action="store_true", dest="sin_graficos")
+    p.add_argument("--validar", action="store_true",
+                   help="comprueba cobertura de datos de cada fondo y sale")
+    p.add_argument("--plantilla", action="store_true",
+                   help="escribe activos.ejemplo.json para editar tus fondos")
     p.add_argument("--test", action="store_true", help="ejecuta los tests y sale")
     p.add_argument("--test-rapido", action="store_true", dest="test_rapido",
                    help="tests sin el de regresión (no reejecuta simulador.py)")
     args = p.parse_args(argv)
 
+    if args.plantilla:
+        escribir_plantilla()
+        return
+    if args.validar:
+        validar_datos(cargar_registro())
+        return
     if args.test or args.test_rapido:
         run_tests(con_regresion=not args.test_rapido)
         return
