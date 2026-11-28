@@ -63,6 +63,15 @@ TOTAL_COMPROMETIDO = V_INICIAL + sum(PLAN_ANUAL.values())
 P10_FLOOR_FRAC = 1.00
 TAIL_FLOOR_FRAC = 0.60
 
+# Garantía principal: probabilidad de no perder el capital comprometido en un
+# plazo concreto. Es la restricción que de verdad manda; los suelos P10/CVaR
+# de arriba actúan sobre el horizonte completo y rara vez filtran.
+HORIZONTE_GARANTIA = 36      # periodos (meses) en los que se exige la garantía
+PROB_GARANTIA = 0.90
+# Margen de selección: no se elige una cartera que cumpla justo en el límite,
+# porque el 90,0% medido con 10.000 escenarios tiene ±0,3% de error de muestreo.
+MARGEN_GARANTIA = 0.01
+
 COSTE_TRASPASO = 0.0
 BANDA_DEFECTO = 0.05
 DIAS_LIQUIDACION = 2
@@ -94,7 +103,7 @@ def sesiones_por_anio():
 # modo='tipos': renta fija paramétrica (carry - duración·Δy + ½·convexidad·Δy²)
 #                sobre una serie de tipos `ticker` en porcentaje (^FVX = 4.23).
 
-ACTIVOS = [
+ACTIVOS_EUR_CORTO = [
     dict(id="RV_MUNDO",   nombre="MSCI World",        clase="RV", modo="precio",
          ticker="IWDA.AS", moneda="USD", fx="convertir",
          ter=0.0020, custodia=0.0, coste_op=0.0005, rotacion=0.05,
@@ -124,6 +133,44 @@ ACTIVOS = [
          ter=0.0049, custodia=0.0, coste_op=0.0005, rotacion=0.15,
          arrastre=0.0, w_min=0.0, w_max=0.25, ap_min=0.0, banda=0.05),
 ]
+
+
+# Registro por defecto: proxies de índice con historia larga. Sacrifican la
+# pureza EUR (crédito y ligados son USD convertidos) pero meten 2008 dentro de
+# la muestra, que es de lo que va un objetivo de cola. Incluye 17 bloques
+# independientes frente a los 13 del registro de fondos EUR.
+# Sin solapamiento: World ya contiene EE.UU. y Europa, así que no se repiten.
+ACTIVOS_LARGO = [
+    dict(id="RV_MUNDO",   nombre="MSCI World",        clase="RV", modo="precio",
+         ticker="^990100-USD-STRD", moneda="USD", fx="convertir",
+         ter=0.0020, custodia=0.0, coste_op=0.0005, rotacion=0.05,
+         arrastre=0.0, w_min=0.0, w_max=0.90, ap_min=0.0, banda=0.05),
+    dict(id="RV_EM",      nombre="Emergentes",        clase="RV", modo="precio",
+         ticker="EEM",     moneda="USD", fx="convertir",
+         ter=0.0070, custodia=0.0, coste_op=0.0005, rotacion=0.10,
+         arrastre=0.0, w_min=0.0, w_max=0.15, ap_min=0.0, banda=0.05),
+    dict(id="RF_IG",      nombre="Corp. IG (LQD)",    clase="RF", modo="precio",
+         ticker="LQD",     moneda="USD", fx="convertir",
+         ter=0.0014, custodia=0.0, coste_op=0.0005, rotacion=0.10,
+         arrastre=0.0, w_min=0.0, w_max=0.60, ap_min=0.0, banda=0.05),
+    dict(id="RF_LINKER",  nombre="Ligado infl. (TIP)", clase="RF", modo="precio",
+         ticker="TIP",     moneda="USD", fx="convertir",
+         ter=0.0018, custodia=0.0, coste_op=0.0005, rotacion=0.10,
+         arrastre=0.0, w_min=0.0, w_max=0.40, ap_min=0.0, banda=0.05),
+    dict(id="RF_HY",      nombre="High yield (HYG)",  clase="RF", modo="precio",
+         ticker="HYG",     moneda="USD", fx="convertir",
+         ter=0.0049, custodia=0.0, coste_op=0.0005, rotacion=0.15,
+         arrastre=0.0, w_min=0.0, w_max=0.20, ap_min=0.0, banda=0.05),
+    # Efectivo sin serie de precios: se modela con una tasa anual constante
+    # (supuesto explícito). Es el único activo capaz de sostener una garantía
+    # del 90% a 3 años, porque todo lo demás tiene duración o divisa.
+    dict(id="RF_EFECTIVO", nombre="Monetario / cuenta", clase="RF", modo="fijo",
+         ticker="EFECTIVO", moneda="EUR", fx="EUR", tasa=0.015,
+         ter=0.0010, custodia=0.0, coste_op=0.0, rotacion=0.0,
+         arrastre=0.0, w_min=0.0, w_max=1.0, ap_min=0.0, banda=0.05),
+]
+
+ACTIVOS = ACTIVOS_LARGO
 
 # Cartera del test de regresión: debe reproducir el modelo binario de simulador.py
 ACTIVOS_REGRESION = [
@@ -160,10 +207,12 @@ def validar_registro(activos):
         if a["id"] in vistos:
             raise ValueError(f"id duplicado: {a['id']}")
         vistos.add(a["id"])
-        if a["modo"] not in ("precio", "tipos"):
+        if a["modo"] not in ("precio", "tipos", "fijo"):
             raise ValueError(f"{a['id']}: modo inválido {a['modo']}")
         if a["modo"] == "tipos" and "duracion" not in a:
             raise ValueError(f"{a['id']}: modo 'tipos' requiere duración")
+        if a["modo"] == "fijo" and "tasa" not in a:
+            raise ValueError(f"{a['id']}: modo 'fijo' requiere tasa anual")
         if a["clase"] not in ("RV", "RF"):
             raise ValueError(f"{a['id']}: clase inválida {a['clase']}")
     suma_min = sum(a["w_min"] for a in activos)
@@ -240,6 +289,8 @@ def descargar_activos(activos, ini=FECHA_INI, fin=FECHA_FIN, verbose=True):
     """
     precios, niveles, monedas = {}, {}, {}
     for a in activos:
+        if a["modo"] == "fijo":
+            continue
         s = _descargar_serie(a["ticker"], ini, fin)
         if a["modo"] == "tipos":
             niveles[a["id"]] = s / 100.0
@@ -260,6 +311,8 @@ def descargar_activos(activos, ini=FECHA_INI, fin=FECHA_FIN, verbose=True):
     # Índice común: intersección de todas las series usadas
     indice_comun = None
     for a in activos:
+        if a["modo"] == "fijo":
+            continue
         s = niveles[a["id"]] if a["modo"] == "tipos" else precios[a["id"]]
         indice_comun = s.index if indice_comun is None else indice_comun.intersection(s.index)
     if fx is not None:
@@ -276,6 +329,9 @@ def descargar_activos(activos, ini=FECHA_INI, fin=FECHA_FIN, verbose=True):
     retornos = pd.DataFrame(index=indice_comun)
     tipos = pd.DataFrame(index=indice_comun)
     for a in activos:
+        if a["modo"] == "fijo":
+            retornos[a["id"]] = np.nan
+            continue
         if a["modo"] == "tipos":
             # Columna presente pero vacía: mantiene la alineación con el
             # registro para que rp[:, t, i] corresponda a activos[i].
@@ -428,6 +484,8 @@ def _meta(activos, esc):
         duracion=np.array([a.get("duracion", 0.0) for a in activos]),
         convexidad=np.array([a.get("convexidad", 0.0) for a in activos]),
         es_tipos=np.array([a["modo"] == "tipos" for a in activos]),
+        es_fijo=np.array([a["modo"] == "fijo" for a in activos]),
+        tasa=np.array([a.get("tasa", 0.0) for a in activos]),
         col_tipos=col_tipos,
         n_rf=n_rf,
     )
@@ -439,6 +497,7 @@ def retornos_periodo(m, esc, t):
     r = np.empty((S, N))
     r[:] = np.nan
     r[:, ~m["es_tipos"]] = esc["rp"][:, t, ~m["es_tipos"]]
+    r[:, m["es_fijo"]] = m["tasa"][m["es_fijo"]] * FACTOR_TIEMPO
     for i, k in m["col_tipos"].items():
         yt = esc["yt"][:, t, k]
         yn = esc["yn"][:, t, k]
@@ -448,9 +507,9 @@ def retornos_periodo(m, esc, t):
     return r - m["gastos"] * FACTOR_TIEMPO
 
 
-def simular(w, esc, activos, aportaciones, V0=None, coste=COSTE_TRASPASO,
-            guardar=False):
-    """Trayectoria de una cartera para todos los escenarios a la vez."""
+def _recorrer(w, esc, activos, aportaciones, V0=None, coste=COSTE_TRASPASO,
+              hitos=(), guardar=False):
+    """Bucle único de simulación. Devuelve (total final, traza, totales en hitos)."""
     m = _meta(activos, esc)
     S = esc["rp"].shape[0]
     T = esc["rp"].shape[1]
@@ -459,7 +518,9 @@ def simular(w, esc, activos, aportaciones, V0=None, coste=COSTE_TRASPASO,
     if V0v.size != m["n"]:
         raise ValueError(f"V0 tiene {V0v.size} valores para {m['n']} activos")
     V = np.tile(V0v, (S, 1))
+    pedidos = set(hitos)
     traza = [] if guardar else None
+    totales = {}
     for t in range(T):
         if guardar:
             V, compras, traspasos = gestionar_periodo(V, w, aportaciones[t], activos, coste)
@@ -470,8 +531,23 @@ def simular(w, esc, activos, aportaciones, V0=None, coste=COSTE_TRASPASO,
         if np.any(1.0 + r <= 0.0):
             raise ValueError("retorno imposible: revisa duración y escala de tipos")
         V = V * (1.0 + r)
+        if (t + 1) in pedidos:
+            totales[t + 1] = V.sum(axis=1).copy()
     final = V.sum(axis=1)
+    return final, traza, totales
+
+
+def simular(w, esc, activos, aportaciones, V0=None, coste=COSTE_TRASPASO,
+            guardar=False):
+    """Trayectoria de una cartera para todos los escenarios a la vez."""
+    final, traza, _ = _recorrer(w, esc, activos, aportaciones, V0, coste, guardar=guardar)
     return (final, traza) if guardar else final
+
+
+def simular_hitos(w, esc, activos, aportaciones, V0=None, hitos=(36,),
+                  coste=COSTE_TRASPASO):
+    """Valor total de la cartera en los periodos intermedios indicados."""
+    return _recorrer(w, esc, activos, aportaciones, V0, coste, hitos=hitos)[0::2]
 
 
 def estadisticos(V_final):
@@ -499,6 +575,12 @@ def aportaciones_por_periodo(horizonte=HORIZONTE):
     return ap
 
 
+def comprometido_en(periodos):
+    """Capital que el inversor ha puesto en el periodo indicado."""
+    periodos = max(int(periodos), 1)
+    return V_INICIAL + float(aportaciones_por_periodo(periodos)[:periodos].sum())
+
+
 # ============================================================
 # 6. OPTIMIZACIÓN SOBRE EL SÍMPLEX
 # ============================================================
@@ -506,13 +588,21 @@ LIMITES_CLASE = {"RV": (0.0, 1.0), "RF": (0.0, 1.0)}   # p. ej. RV: (0.50, 0.90)
 
 
 def _limites(activos):
+    """
+    Cotas por activo. Los límites de clase son sobre el TOTAL de la clase:
+    un tope del 90% en RV significa que ningún activo de RV puede pasar del
+    90% (una sola clase puede copar la cartera), no un 90%/nº_activos.
+    El mínimo de clase se reparte a partes iguales, que es condición suficiente.
+    """
     mins = np.array([a["w_min"] for a in activos], dtype=float)
     maxs = np.array([a["w_max"] for a in activos], dtype=float)
     for clase, (lo, hi) in LIMITES_CLASE.items():
         filas = np.array([a["clase"] == clase for a in activos])
         if filas.any():
-            mins[filas] = np.maximum(mins[filas], lo / filas.sum())
-            maxs[filas] = np.minimum(maxs[filas], hi / filas.sum())
+            if lo > 0.0:
+                mins[filas] = np.maximum(mins[filas], lo / filas.sum())
+            if hi < 1.0:
+                maxs[filas] = np.minimum(maxs[filas], hi)
     return mins, maxs
 
 
@@ -557,13 +647,22 @@ def muestrear_pesos(activos, n, rng, centro=None, concentracion=1.0):
     return np.array(salida[:n])
 
 
-def evaluar(pesos, esc, activos, ap, V0=None):
-    """Matriz (n_carteras, n_sims) de valores finales."""
-    return np.vstack([simular(w, esc, activos, ap, V0) for w in pesos])
+def evaluar(pesos, esc, activos, ap, V0=None, hitos=None):
+    """Matriz (n_carteras, n_sims) de valores finales y, si se piden, de los hitos."""
+    finales, en_hito = [], []
+    for w in pesos:
+        if hitos:
+            f, tot = simular_hitos(w, esc, activos, ap, V0, hitos=hitos)
+            en_hito.append(tot[hitos[0]])
+        else:
+            f = simular(w, esc, activos, ap, V0)
+        finales.append(f)
+    return np.vstack(finales), (np.vstack(en_hito) if hitos else None)
 
 
-def _factible(est, suelo_p10, suelo_cola):
-    return est["P10"] >= suelo_p10 and est["CVaR5"] >= suelo_cola
+def _factible(est, suelo_p10, suelo_cola, p_gar):
+    return (est["P10"] >= suelo_p10 and est["CVaR5"] >= suelo_cola
+            and p_gar >= PROB_GARANTIA)
 
 
 def optimizar(activos, ap, V0, retornos, tipos, rng, verbose=True):
@@ -573,21 +672,37 @@ def optimizar(activos, ap, V0, retornos, tipos, rng, verbose=True):
     """
     suelo_p10 = P10_FLOOR_FRAC * TOTAL_COMPROMETIDO
     suelo_cola = TAIL_FLOOR_FRAC * TOTAL_COMPROMETIDO
+    comp_gar = comprometido_en(HORIZONTE_GARANTIA)
+    hitos = [HORIZONTE_GARANTIA]
 
     esc_exp = bootstrap(retornos, tipos, HORIZONTE, N_SIMS_EXPLORACION, seed=1)
     pesos = muestrear_pesos(activos, N_CARTERAS_EXPLORACION, rng)
-    V_exp = evaluar(pesos, esc_exp, activos, ap, V0)
+    esquinas = []
+    for i in range(len(activos)):
+        e = np.zeros(len(activos))
+        e[i] = 1.0
+        r = reparar(e, *_limites(activos))
+        if r is not None:
+            esquinas.append(r)
+    if esquinas:
+        pesos = np.vstack([pesos, np.array(esquinas)])
+    V_exp, H_exp = evaluar(pesos, esc_exp, activos, ap, V0, hitos=hitos)
+    p_exp = (H_exp >= comp_gar).mean(axis=1)
     est_exp = [estadisticos(v) for v in V_exp]
     E_exp = np.array([e["E"] for e in est_exp])
-    fact_exp = np.array([_factible(e, suelo_p10, suelo_cola) for e in est_exp])
+    fact_exp = np.array([_factible(e, suelo_p10, suelo_cola, p)
+                         for e, p in zip(est_exp, p_exp)])
 
     if verbose:
         print(f"  exploración: {len(pesos)} carteras × {N_SIMS_EXPLORACION:,} escenarios "
-              f"({int(fact_exp.sum())} factibles)")
+              f"({int(fact_exp.sum())} cumplen las tres restricciones, "
+              f"{int((p_exp >= PROB_GARANTIA).sum())} solo la garantía)")
 
-    # Finalistas: borde agresivo, cartera central, y las mejores por E[V]
+    # Finalistas: borde agresivo, cartera central, la que más cumple la garantía
+    # y las mejores por E[V]
     orden = np.argsort(-E_exp)
     elegidos = list(orden[:N_FINALISTAS])
+    elegidos.insert(0, int(np.argmax(p_exp)))
     if fact_exp.any():
         borde = int(np.where(fact_exp)[0][np.argmax(E_exp[fact_exp])])
         elegidos.insert(0, borde)
@@ -600,20 +715,26 @@ def optimizar(activos, ap, V0, retornos, tipos, rng, verbose=True):
     finalistas = pesos[elegidos]
 
     esc_fin = bootstrap(retornos, tipos, HORIZONTE, N_SIMS_FINAL, seed=2)
-    V_fin = evaluar(finalistas, esc_fin, activos, ap, V0)
+    V_fin, H_fin = evaluar(finalistas, esc_fin, activos, ap, V0, hitos=hitos)
+    p_fin = (H_fin >= comp_gar).mean(axis=1)
     est_fin = [estadisticos(v) for v in V_fin]
-    fact_fin = np.array([_factible(e, suelo_p10, suelo_cola) for e in est_fin])
+    fact_fin = np.array([_factible(e, suelo_p10, suelo_cola, p)
+                         for e, p in zip(est_fin, p_fin)])
 
     if fact_fin.any():
-        i_opt = int(np.where(fact_fin)[0][np.argmax([e["E"] for e in est_fin])])
+        idx = np.where(fact_fin)[0]
+        holgados = [i for i in idx if p_fin[i] >= PROB_GARANTIA + MARGEN_GARANTIA]
+        cand = holgados if holgados else list(idx)
+        i_opt = int(cand[int(np.argmax([est_fin[i]["E"] for i in cand]))])
     else:
-        i_opt = int(np.argmax([e["E"] for e in est_fin]))
+        # Restricción infeasible: se maximiza el cumplimiento, no la rentabilidad
+        i_opt = int(np.argmax(p_fin))
 
     return dict(pesos=finalistas, est=est_fin, fact=fact_fin, i_opt=i_opt,
                 V=V_fin, esc_fin=esc_fin, suelo_p10=suelo_p10,
                 suelo_cola=suelo_cola, esc_exp=esc_exp, E_exp=E_exp,
                 pesos_exp=pesos[:N_CARTERAS_EXPLORACION], est_exp=est_exp,
-                fact_exp=fact_exp)
+                fact_exp=fact_exp, p_gar=p_fin, comp_gar=comp_gar)
 
 
 def regret_por_regimen(finalistas, activos, ap, V0, retornos, tipos,
@@ -653,6 +774,7 @@ def hash_parametros(activos):
                  for a in activos],
         periodo=PERIODO, horizonte=HORIZONTE,
         suelos=[P10_FLOOR_FRAC, TAIL_FLOOR_FRAC],
+        garantia=[HORIZONTE_GARANTIA, PROB_GARANTIA],
         limites=LIMITES_CLASE, ini=FECHA_INI, fin=FECHA_FIN,
     )
     blob = json.dumps(payload, sort_keys=True).encode()
@@ -687,7 +809,7 @@ def politica_vigente(politica, activos, forzar=False):
     return True, f"política vigente de {politica['fecha_calculo']} ({edad:.1f} meses)"
 
 
-def escribir_politica(pesos_dict, activos, est, datos):
+def escribir_politica(pesos_dict, activos, est, datos, garantia=None):
     politica = dict(
         fecha_calculo=date.today().isoformat(),
         periodo=PERIODO,
@@ -701,6 +823,7 @@ def escribir_politica(pesos_dict, activos, est, datos):
                     p10_eur=P10_FLOOR_FRAC * TOTAL_COMPROMETIDO,
                     cola_eur=TAIL_FLOOR_FRAC * TOTAL_COMPROMETIDO),
         estadisticos=est,
+        garantia=garantia,
         datos=datos,
     )
     guardar_json(RUTA_POLITICA, politica)
@@ -1046,16 +1169,26 @@ def planificar(forzar=False, seed=42, graficos=True):
     print("FINALISTAS  (recalculados con las simulaciones completas)")
     print("=" * 100)
     print(f"{'#':>3}{'E[V]':>11}{'P10':>10}{'CVaR5':>10}{'P50':>11}{'P90':>11}"
-          f"{'RV':>7}  factible")
+          f"{'RV':>6}{'P(sin pérdida)':>16}  factible")
     for i, e in enumerate(res["est"]):
         rv = sum(p for p, a in zip(res["pesos"][i], activos) if a["clase"] == "RV")
         marca = "OK" if res["fact"][i] else "--"
         print(f"{i:>3}{e['E']:>11,.0f}{e['P10']:>10,.0f}{e['CVaR5']:>10,.0f}"
-              f"{e['P50']:>11,.0f}{e['P90']:>11,.0f}{rv*100:>6.0f}%  {marca}")
+              f"{e['P50']:>11,.0f}{e['P90']:>11,.0f}{rv*100:>5.0f}%"
+              f"{res['p_gar'][i]*100:>15.1f}%  {marca}")
 
     print(f"\n  suelos: P10 >= {suelo_p10:,.0f} €  y  CVaR 5% >= {suelo_cola:,.0f} €")
+    print(f"  garantía: P(V >= {res['comp_gar']:,.0f} € a {HORIZONTE_GARANTIA} periodos) "
+          f">= {PROB_GARANTIA:.0%}")
     if not res["fact"].any():
-        print("  AVISO: ningún finalista respeta los suelos; se elige el de mayor E[V].")
+        mejor = float(max(res["p_gar"]))
+        print(f"  AVISO: ninguna cartera cumple las tres restricciones.")
+        print(f"         El máximo alcanzable de la garantía es {mejor:.1%} "
+              f"frente al {PROB_GARANTIA:.0%} exigido "
+              f"({(mejor-PROB_GARANTIA)*100:+.1f} pp).")
+        print(f"         Se elige la que MÁS cumple la garantía, no la de mayor E[V].")
+        print(f"         Para que sea factible: alarga HORIZONTE_GARANTIA, baja "
+              f"PROB_GARANTIA, o sube el peso de efectivo.")
 
     i_opt = res["i_opt"]
     w = res["pesos"][i_opt]
@@ -1069,6 +1202,16 @@ def planificar(forzar=False, seed=42, graficos=True):
               f"banda ±{a['banda']*100:.0f}%   gasto {gasto_anual(a)*100:.3f}%/año")
     rv = sum(p for p, a in zip(w, activos) if a["clase"] == "RV")
     print(f"  {'RV total':<12}{'':<22}{rv*100:>6.1f}%   RF total {100-rv*100:.1f}%")
+
+    print("\n  Probabilidad de no perder el capital comprometido, por horizonte:")
+    hitos = sorted({h for h in (12, 24, 36, 60, HORIZONTE) if h <= HORIZONTE})
+    _, totales = simular_hitos(w, res["esc_fin"], activos, ap, V0, hitos=hitos)
+    for h in hitos:
+        comp = comprometido_en(h)
+        p = float((totales[h] >= comp).mean())
+        marca = "   <- restricción exigida" if h == HORIZONTE_GARANTIA else ""
+        print(f"    {h:>3} periodos ({h/12:>4.1f} años)   P(no perder) {p*100:>5.1f}%"
+              f"   sobre {comp:,.0f} €{marca}")
 
     # Referencias para juzgar si los suelos aprietan de verdad (Paso 10 del plan)
     rf_mask = np.array([a["clase"] == "RF" for a in activos])
@@ -1107,8 +1250,12 @@ def planificar(forzar=False, seed=42, graficos=True):
     datos = dict(desde=str(retornos.index[0].date()), hasta=str(retornos.index[-1].date()),
                  sesiones=len(retornos), bloques=bloques_disjuntos(len(retornos)),
                  n_sims=N_SIMS_FINAL, semilla=seed)
-    pol = escribir_politica({a["id"]: float(p) for a, p in zip(activos, w)},
-                            activos, est_opt, datos)
+    pol = escribir_politica(
+        {a["id"]: float(p) for a, p in zip(activos, w)}, activos, est_opt, datos,
+        garantia=dict(horizonte_periodos=HORIZONTE_GARANTIA,
+                      probabilidad=PROB_GARANTIA,
+                      capital_comprometido=res["comp_gar"],
+                      cumplimiento=float(res["p_gar"][i_opt])))
     print(f"\n  politica.json escrito: {RUTA_POLITICA}")
 
     final_all = res["V"][i_opt]
@@ -1402,6 +1549,111 @@ def mostrar_rutas():
     print("  no en el directorio desde el que lo lanzas.")
 
 
+def escribir_notebook(destino=None):
+    """
+    Genera el notebook de Colab con el motor incrustado. Se regenera desde este
+    mismo fichero para que no haya dos versiones del código.
+    """
+    import json
+    origen = os.path.join(RAIZ, "cartera.py")
+    if not os.path.exists(origen):
+        raise SystemExit(f"no encuentro {origen} para incrustarlo")
+    codigo = open(origen, encoding="utf-8").read()
+    destino = destino or os.path.join(RAIZ, "simulador_cartera.ipynb")
+
+    def celda(texto, tipo="code"):
+        d = {"cell_type": tipo, "metadata": {}, "source": texto.splitlines(True)}
+        if tipo == "code":
+            d.update(execution_count=None, outputs=[])
+        return d
+
+    celdas = [
+        celda("""# Simulador de cartera con garantía de no pérdida
+
+**Objetivo.** Encontrar la cartera con mayor rentabilidad esperada que **no pierda
+dinero en al menos el 90% de los escenarios a 3 años**, simulando sobre horizontes
+reales del pasado (block bootstrap de 2007-2024, que incluye 2008 y 2022).
+
+**Qué hace este notebook**
+
+1. Escribe el motor `cartera.py` (snapshot exacto del proyecto).
+2. Comprueba la cobertura de datos de cada fondo.
+3. Optimiza y escribe la política.
+4. Muestra la probabilidad de no perder dinero en cada horizonte.
+
+**Dos avisos**
+
+- La restricción que manda es la garantía a 3 años; los suelos P10 y CVaR solo
+  actúan como cota en el horizonte largo.
+- El resultado sale de 16 bloques anuales. Es indicativo, no una promesa.
+""", "markdown"),
+        celda("!pip install -q yfinance\n"),
+        celda("%%writefile cartera.py\n" + codigo),
+        celda("""## 1. Configuración
+
+| parámetro | qué controla |
+|---|---|
+| `HORIZONTE_GARANTIA` | meses en los que exiges la garantía (36 = 3 años) |
+| `PROB_GARANTIA` | probabilidad exigida (0.90) |
+| `tasa` de `RF_EFECTIVO` | rentabilidad del efectivo que asumes |
+| `V_INICIAL` / `PLAN_ANUAL` | tu capital y tus aportaciones |
+""", "markdown"),
+        celda("""import importlib, json, numpy as np
+import cartera as C
+importlib.reload(C)
+
+C.HORIZONTE_GARANTIA = 36
+C.PROB_GARANTIA = 0.90
+C.V_INICIAL = 18_000.0
+C.PLAN_ANUAL = {0: 100.0, 1: 100.0, 2: 100.0}
+C.TOTAL_COMPROMETIDO = C.V_INICIAL + sum(C.PLAN_ANUAL.values())
+
+print("garantía exigida:", C.PROB_GARANTIA, "a", C.HORIZONTE_GARANTIA, "meses")
+print("capital comprometido:", f"{C.TOTAL_COMPROMETIDO:,.0f} €")
+print("activos:", [a["id"] for a in C.ACTIVOS])
+"""),
+        celda("## 2. Cobertura de datos\n\nEl fondo que empieza más tarde recorta la ventana de todos.",
+              "markdown"),
+        celda("C.validar_datos(C.cargar_registro())\n"),
+        celda("## 3. Planificación\n\nEscribe `politica.json` con los pesos objetivo.", "markdown"),
+        celda("pol = C.planificar(forzar=True, seed=42)\n"),
+        celda("""## 4. Probabilidad de no perder, por horizonte
+
+Una misma cartera puede garantizar el 90% a 5 años y no garantizarlo a 1. Si el
+dinero puede hacer falta antes, la restricción debe evaluarse en ese plazo.
+""", "markdown"),
+        celda("""activos = C.cargar_registro()
+pol = json.load(open("politica.json"))
+w = np.array([pol["pesos"][a["id"]] for a in activos])
+
+ret, tip, _ = C.descargar_activos(activos)
+V0 = np.full(len(activos), C.V_INICIAL / len(activos))
+ap = C.aportaciones_por_periodo()
+esc = C.bootstrap(ret, tip, C.HORIZONTE, 10_000, seed=2)
+
+hitos = sorted({h for h in (12, 24, 36, 48, 60) if h <= C.HORIZONTE})
+_, totales = C.simular_hitos(w, esc, activos, ap, V0, hitos=hitos)
+print(f"{'horizonte':>10}{'capital':>12}{'P(no perder)':>14}{'P10':>12}")
+for h in hitos:
+    comp = C.comprometido_en(h)
+    v = totales[h]
+    print(f"{h/12:>7.1f}a{comp:>12,.0f}{(v >= comp).mean()*100:>13.1f}%"
+          f"{np.percentile(v, 10):>12,.0f}")
+"""),
+        celda("## 5. Descargar la política", "markdown"),
+        celda("""from google.colab import files
+files.download("politica.json")
+"""),
+    ]
+    nb = dict(cells=celdas, nbformat=4, nbformat_minor=5,
+              metadata=dict(kernelspec=dict(display_name="Python 3", name="python3"),
+                            language_info=dict(name="python"),
+                            colab=dict(provenance=[])))
+    with open(destino, "w", encoding="utf-8") as f:
+        json.dump(nb, f, ensure_ascii=False, indent=1)
+    print(f"  notebook escrito: {destino}  ({len(celdas)} celdas)")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Planificación y rebalanceo multi-activo")
     p.add_argument("--modo", choices=["planificar", "rebalanceo"], default="rebalanceo")
@@ -1418,6 +1670,8 @@ def main(argv=None):
                    help="muestra dónde se lee y escribe cada fichero")
     p.add_argument("--plantilla", action="store_true",
                    help="escribe activos.ejemplo.json para editar tus fondos")
+    p.add_argument("--notebook", action="store_true",
+                   help="regenera simulador_cartera.ipynb con este mismo motor")
     p.add_argument("--test", action="store_true", help="ejecuta los tests y sale")
     p.add_argument("--test-rapido", action="store_true", dest="test_rapido",
                    help="tests sin el de regresión (no reejecuta simulador.py)")
@@ -1428,6 +1682,9 @@ def main(argv=None):
         return
     if args.plantilla:
         escribir_plantilla()
+        return
+    if args.notebook:
+        escribir_notebook()
         return
     if args.validar:
         validar_datos(cargar_registro())

@@ -39,3 +39,21 @@ Dependencias: `numpy pandas yfinance matplotlib`. En este entorno viven en `/tmp
 
 Código y salidas en español, sin frameworks de test (asserts dentro de `run_tests`), un solo
 fichero ejecutable pensado para pegarse en Colab.
+
+## Objetivo y restricción (nov 2026)
+
+- La restricción operativa es `P(V >= comprometido a HORIZONTE_GARANTIA) >= PROB_GARANTIA`.
+  `_recorrer()` graba el total en los hitos, así que la garantía a 36 meses sale de las
+  mismas trayectorias de 60 meses: no hay que simular dos veces.
+- Si el conjunto factible es vacío NO se elige `max E[V]`: se elige `max P(garantía)` y
+  se avisa con el máximo alcanzable. La selección usa `MARGEN_GARANTIA` para no escoger
+  una cartera clavada en el 90,0% exacto.
+- `_limites()`: los límites de clase son sobre el TOTAL de la clase. Bug histórico:
+  `hi / nº_activos` metía topes del 25% a cada fondo de RF con los valores por defecto
+  `(0,1)`, y el efectivo nunca podía pasar del 25%.
+- Registro por defecto `ACTIVOS_LARGO` (2007-2024, 16 bloques, proxies USD convertidos).
+  `ACTIVOS_EUR_CORTO` empieza en 2009 y no contiene ninguna crisis: no sirve para
+  conclusiones de cola.
+- `modo="fijo"` (+ campo `tasa`) modela efectivo sin serie de precios. Es el único activo
+  que sostiene una garantía del 90% a 3 años, porque todo lo demás tiene duración o divisa.
+- El notebook se regenera con `python cartera.py --notebook`. No editarlo a mano.
