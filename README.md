@@ -12,8 +12,19 @@ luego se ejecuta sin volver a simular.
 ## Instalación
 
 ```bash
-pip install numpy pandas yfinance matplotlib
+pip install -r requirements.txt
 ```
+
+O en un entorno propio, para no tocar tu Python del sistema:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Si falta alguna librería, el programa lo dice con el comando exacto en vez de
+fallar a mitad de la descarga.
 
 ## Uso
 

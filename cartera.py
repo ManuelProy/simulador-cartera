@@ -19,24 +19,48 @@ bootstrap cada vez que se revisa la cartera.
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import os
 import sys
 from datetime import date, datetime
 
-import numpy as np
-import pandas as pd
+DEPENDENCIAS = ("numpy", "pandas", "yfinance", "matplotlib")
+
+
+def _sin_dependencias(faltan):
+    """Sale con un mensaje útil en vez de un traceback a mitad de la descarga."""
+    print("=" * 78)
+    print("FALTAN LIBRERÍAS PARA PODER SIMULAR")
+    print("=" * 78)
+    print(f"  intérprete : {sys.executable}")
+    print(f"  falta     : {', '.join(faltan)}")
+    print()
+    print("  Instálalas con este comando, en la misma terminal:")
+    print(f"    {os.path.basename(sys.executable)} -m pip install {' '.join(faltan)}")
+    print()
+    print("  O mejor, en un entorno propio para no tocar tu instalación:")
+    print("    python -m venv .venv")
+    print("    source .venv/bin/activate")
+    print("    pip install numpy pandas yfinance matplotlib")
+    raise SystemExit(2)
+
+
+try:
+    import numpy as np
+    import pandas as pd
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker as mtick
+except ModuleNotFoundError as error:
+    _sin_dependencias([error.name])
 
 try:
     import yfinance as yf
 except ImportError:
     yf = None
-
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.ticker as mtick
 
 try:
     RAIZ = os.path.dirname(os.path.abspath(__file__))
@@ -474,7 +498,7 @@ def escribir_plantilla(destino=None):
 def _descargar_serie(ticker, ini, fin):
     """Descarga una serie de cierre robusta a MultiIndex y a columnas vacías."""
     if yf is None:
-        raise RuntimeError("yfinance no está instalado")
+        _sin_dependencias(["yfinance"])
     df = yf.download(ticker, start=ini, end=fin, progress=False, auto_adjust=True)
     if df is None or df.empty:
         raise ValueError(f"sin datos para {ticker}")
@@ -1704,7 +1728,15 @@ def planificar(forzar=False, seed=42, graficos=True, detalle=False):
         d = _planificar_detallado(forzar=forzar, seed=seed, graficos=graficos)
 
     if d["estado"] != "calculado":
-        print(buf.getvalue().rstrip())
+        print("=" * ANCHO)
+        print(f"NO SE RECALCULA — {d['motivo']}")
+        print("=" * ANCHO)
+        print("  Los pesos no se mueven por ruido del bootstrap. Si quieres")
+        print("  recalcular igualmente: python cartera.py --modo planificar --forzar")
+        print(f"  Los resultados siguen en salida/ (informe.md, resultado.json).")
+        if detalle:
+            print()
+            print(buf.getvalue().rstrip())
         return d["politica"]
 
     esc_bal = bootstrap(d["retornos"], d["tipos"], HORIZONTE, 1_000, seed=seed + 1)
@@ -2405,6 +2437,9 @@ def main(argv=None):
     p.add_argument("--test-rapido", action="store_true", dest="test_rapido",
                    help="tests sin el de regresión (no reejecuta simulador.py)")
     args = p.parse_args(argv)
+    faltan = [m for m in DEPENDENCIAS if importlib.util.find_spec(m) is None]
+    if faltan and not (args.test or args.test_rapido):
+        _sin_dependencias(faltan)
     asegurar_carpetas()
 
     if args.rutas:
