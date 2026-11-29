@@ -1175,11 +1175,18 @@ def tabla_deriva(activos, V, w_obj, ap):
     filas = []
     for i, a in enumerate(activos):
         desvio_pp = (peso[i] - w_obj[i]) * 100.0
-        fuera = abs(peso[i] - w_obj[i]) > a["banda"]
+        # 1e-9: 0,75 - 0,70 no debe disparar la banda por error de coma flotante
+        desvio = abs(peso[i] - w_obj[i])
+        if desvio > a["banda"] + 1e-9:
+            estado = "REBALANCEAR"
+        elif desvio > a["banda"] - 5e-4:
+            estado = "LÍMITE"
+        else:
+            estado = "OK"
         filas.append(dict(fondo=a["id"], valor=V[i], peso=peso[i],
                           objetivo=w_obj[i], desvio_pp=desvio_pp,
                           banda=a["banda"] * 100.0,
-                          estado="REBALANCEAR" if fuera else "OK"))
+                          estado=estado))
     return dict(filas=filas, total=total)
 
 
@@ -1325,7 +1332,8 @@ def graficar_deriva(tab, ruta):
     fig, ax = plt.subplots(figsize=(9, 0.6 * len(filas) + 2), dpi=120)
     y = np.arange(len(filas))
     desv = np.array([f["desvio_pp"] for f in filas])
-    colores = ["#c53030" if f["estado"] == "REBALANCEAR" else "#2f855a" for f in filas]
+    color = {"REBALANCEAR": "#c53030", "LÍMITE": "#b7791f"}
+    colores = [color.get(f["estado"], "#2f855a") for f in filas]
     ax.barh(y, desv, color=colores, alpha=0.85)
     for i, f in enumerate(filas):
         ax.plot([-f["banda"], f["banda"]], [i, i], color="#1a202c", lw=1.6, alpha=0.8)
