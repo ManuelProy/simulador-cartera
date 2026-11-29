@@ -8,5 +8,9 @@
   "margen_garantia": 0.01,
   "suelo_p10_frac": 1.0,
   "suelo_cola_frac": 0.6,
-  "semilla": 42
+  "semilla": 42,
+  "pesos_fijos": {
+    "RV_MUNDO": 0.7,
+    "RF_IG": 0.3
+  }
 }

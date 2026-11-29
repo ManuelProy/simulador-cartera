@@ -25,9 +25,13 @@
 # P de Fidelity (IE00BYX5NX33) solo tiene NAV desde 2018 y dejaría la ventana
 # común en 5 bloques. Su TER real es 0,12% y va en ter_pct.
 #
+# RF_IG se simula con deuda pública euro 1-3 años (IBGS.AS) como proxy del
+# iShares Global Aggregate 1-5Y cubierto al euro (IE0004ZP1ND3), que no tiene
+# serie en Yahoo. Ajusta ter_pct al DFI del fondo real.
+#
 # Dónde mirar cada dato está explicado en entrada/LEEME.md.
 # ============================================================================
 id;nombre;clase;ticker;modo;moneda;fx;ter_pct;banda_pct;w_min_pct;w_max_pct;tasa_pct
 RV_MUNDO;MSCI World (IE00BYX5NX33);RV;^990100-USD-STRD;precio;USD;convertir;0,12;5;0;90;
-RF_IG;Credito corporativo IG;RF;LQD;precio;USD;convertir;0,14;5;0;60;
+RF_IG;RF corta EUR (IE0004ZP1ND3);RF;IBGS.AS;precio;EUR;EUR;0,15;5;0;60;
 RF_EFECTIVO;Monetario o cuenta remunerada;RF;EFECTIVO;fijo;EUR;EUR;0,10;5;0;100;1,5

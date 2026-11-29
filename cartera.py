@@ -131,6 +131,7 @@ N_CARTERAS_EXPLORACION = 600
 N_SIMS_FINAL = 10_000
 SEMILLA = 42
 APORTACIONES_CSV = None
+W_FIJOS = None
 N_FINALISTAS = 12
 
 FECHA_INI, FECHA_FIN = "2000-01-01", "2025-01-01"
@@ -420,6 +421,8 @@ def aplicar_parametros():
     P10_FLOOR_FRAC = float(p.get("suelo_p10_frac", P10_FLOOR_FRAC))
     TAIL_FLOOR_FRAC = float(p.get("suelo_cola_frac", TAIL_FLOOR_FRAC))
     SEMILLA = int(p.get("semilla", SEMILLA))
+    global W_FIJOS
+    W_FIJOS = p.get("pesos_fijos") or None
     APORTACIONES_CSV = cargar_aportaciones()
     if HORIZONTE_GARANTIA > HORIZONTE:
         raise SystemExit("parametros.json: la garantía no puede ir más allá del horizonte")
@@ -911,7 +914,7 @@ def _factible(est, suelo_p10, suelo_cola, p_gar):
             and p_gar >= PROB_GARANTIA)
 
 
-def optimizar(activos, ap, V0, retornos, tipos, rng, verbose=True):
+def optimizar(activos, ap, V0, retornos, tipos, rng, verbose=True, pesos_fijos=None):
     """
     Dos etapas: exploración con pocas simulaciones y muchas carteras, y
     recálculo de los finalistas con las simulaciones completas.
@@ -959,6 +962,9 @@ def optimizar(activos, ap, V0, retornos, tipos, rng, verbose=True):
             elegidos.append(len(pesos) - 1)
     elegidos = list(dict.fromkeys(elegidos))
     finalistas = pesos[elegidos]
+    if pesos_fijos is not None:
+        # El usuario ya ha decidido: se evalúa su cartera y nada más.
+        finalistas = np.asarray(pesos_fijos, dtype=float).reshape(1, -1)
 
     esc_fin = bootstrap(retornos, tipos, HORIZONTE, N_SIMS_FINAL, seed=2)
     V_fin, H_fin = evaluar(finalistas, esc_fin, activos, ap, V0, hitos=hitos)
@@ -1429,7 +1435,21 @@ def _planificar_detallado(forzar=False, seed=42, graficos=True):
     V0 = np.full(n, V_INICIAL / n)
     rng = np.random.default_rng(seed)
 
-    res = optimizar(activos, ap, V0, retornos, tipos, rng)
+    fijos = None
+    if W_FIJOS:
+        ids = [a["id"] for a in activos]
+        desconocidos = [k for k in W_FIJOS if k not in ids]
+        if desconocidos:
+            raise SystemExit(f"parametros.json: pesos_fijos menciona ids que no "
+                             f"están en activos.csv: {desconocidos}")
+        fijos = np.array([float(W_FIJOS.get(k, 0.0)) for k in ids])
+        if abs(fijos.sum() - 1.0) > 1e-6:
+            raise SystemExit(f"parametros.json: pesos_fijos suma {fijos.sum():.4f}, "
+                             f"debe sumar 1")
+        print(f"  pesos fijados por ti: " +
+              ", ".join(f"{k} {v*100:.0f}%" for k, v in W_FIJOS.items() if v))
+
+    res = optimizar(activos, ap, V0, retornos, tipos, rng, pesos_fijos=fijos)
     suelo_p10, suelo_cola = res["suelo_p10"], res["suelo_cola"]
 
     print("\n" + "=" * 100)
@@ -1447,7 +1467,14 @@ def _planificar_detallado(forzar=False, seed=42, graficos=True):
     print(f"\n  suelos: P10 >= {suelo_p10:,.0f} €  y  CVaR 5% >= {suelo_cola:,.0f} €")
     print(f"  garantía: P(V >= {res['comp_gar']:,.0f} € a {HORIZONTE_GARANTIA} periodos) "
           f">= {PROB_GARANTIA:.0%}")
-    if not res["fact"].any():
+    if not res["fact"].any() and fijos is not None:
+        print(f"  AVISO: tu cartera da {float(res['p_gar'][0])*100:.1f}% de garantía "
+              f"frente al {PROB_GARANTIA:.0%} que exiges.")
+        print(f"         Pesos fijos: no se cambia la cartera, solo se te dice qué "
+              f"estás aceptando.")
+        print(f"         Para llegar al {PROB_GARANTIA:.0%}: baja renta variable o "
+              f"alarga el horizonte de garantía.")
+    elif not res["fact"].any():
         mejor = float(max(res["p_gar"]))
         print(f"  AVISO: ninguna cartera cumple las tres restricciones.")
         print(f"         El máximo alcanzable de la garantía es {mejor:.1%} "
@@ -1462,7 +1489,8 @@ def _planificar_detallado(forzar=False, seed=42, graficos=True):
     est_opt = res["est"][i_opt]
 
     print("\n" + "=" * 84)
-    print("POLÍTICA ELEGIDA (máxima E[V] dentro de lo factible)")
+    print("CARTERA FIJADA POR TI (no optimizada)" if fijos is not None else
+          "POLÍTICA ELEGIDA (máxima E[V] dentro de lo factible)")
     print("=" * 84)
     for a, p in zip(activos, w):
         print(f"  {a['id']:<12}{a['nombre']:<22}{p*100:>6.1f}%   "
@@ -1556,7 +1584,8 @@ def _planificar_detallado(forzar=False, seed=42, graficos=True):
     return dict(estado="calculado", motivo=motivo, politica=pol, activos=activos,
                 w=w, est_opt=est_opt, res=res, ap=ap, V0=V0, hitos=hitos,
                 totales=totales, comparaciones=comparaciones, datos=datos,
-                retornos=retornos, tipos=tipos, avisos=avisos)
+                retornos=retornos, tipos=tipos, avisos=avisos,
+                fijos=fijos is not None)
 
 
 
@@ -1604,8 +1633,14 @@ def resumen_ejecutivo(d):
     L.append("GARANTÍA")
     if not res["fact"][i_opt]:
         mejor = float(max(res["p_gar"]))
-        L.append(f"  ⚠ NO SE CUMPLE. Ninguna cartera llega al {PROB_GARANTIA:.0%};")
-        L.append(f"    la mejor posible es {_num(mejor*100, 1)}%. Se elige esa, no la más rentable.")
+        if d.get("fijos"):
+            L.append(f"  ⚠ NO SE CUMPLE. Tu cartera da {_num(p_gar*100, 1)}% y exiges "
+                     f"{PROB_GARANTIA:.0%}.")
+            L.append(f"    No se cambia nada: se te dice qué estás aceptando.")
+        else:
+            L.append(f"  ⚠ NO SE CUMPLE. Ninguna cartera llega al {PROB_GARANTIA:.0%};")
+            L.append(f"    la mejor posible es {_num(mejor*100, 1)}%. Se elige esa, "
+                     f"no la más rentable.")
     L.append(f"  {_num(p_gar*100, 1)}% de los escenarios no pierden dinero a "
              f"{HORIZONTE_GARANTIA/12:.0f} años. Exiges {_num(PROB_GARANTIA*100)}%.")
     if HORIZONTE != HORIZONTE_GARANTIA:
@@ -1631,8 +1666,10 @@ def resumen_ejecutivo(d):
         veredicto = "cumple" if c["p"] >= PROB_GARANTIA else "no cumple"
         L.append(f"  {c['etiqueta']:<18}{_num(c['E']):>9} € de media "
                  f"({sdif:>7} €), garantía {_num(c['p']*100, 1):>5}% -> {veredicto}")
-    L.append(f"  {'la cartera elegida':<18}{_num(d['est_opt']['E']):>9} € de media, "
-             f"garantía {_num(p_gar*100, 1):>5}% -> cumple")
+    etiqueta = "tu cartera" if d.get("fijos") else "la cartera elegida"
+    veredicto = "cumple" if p_gar >= PROB_GARANTIA else "NO cumple"
+    L.append(f"  {etiqueta:<18}{_num(d['est_opt']['E']):>9} € de media, "
+             f"garantía {_num(p_gar*100, 1):>5}% -> {veredicto}")
 
     L.append("")
     L.append("SIGUIENTE PASO")

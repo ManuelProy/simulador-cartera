@@ -104,3 +104,15 @@ modelo necesita.
 - Dejar `w_min_pct` mayor que `w_max_pct`.
 - Poner `clase` en minúsculas o con otro texto que no sea `RV` o `RF`.
 - Repetir un `id`.
+
+## Si ya has decidido los pesos: `pesos_fijos`
+
+Añade esto a `parametros.json` y el programa deja de optimizar: evalúa tu
+cartera y te dice qué garantía tiene.
+
+```json
+"pesos_fijos": {"RV_MUNDO": 0.70, "RF_IG": 0.30}
+```
+
+Los ids son los de `activos.csv` y tienen que sumar 1. Los que no aparezcan
+cuentan como cero. `--modo rebalanceo` usará esos pesos para las órdenes del mes.
