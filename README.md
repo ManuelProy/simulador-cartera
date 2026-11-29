@@ -54,6 +54,8 @@ simulador-cartera/
     └── historial.csv     qué se ordenó cada mes
 ```
 
+**Guía detallada, campo por campo: `entrada/LEEME.md`.**
+
 Solo se editan los tres ficheros de `entrada/`. Todo lo demás es salida del
 programa: si lo cambias a mano, la próxima ejecución lo sobrescribe.
 

@@ -1,3 +1,28 @@
+# ============================================================================
+# FICHAS DE TUS FONDOS  —  lo único obligatorio es id, nombre, clase y ticker
+# ============================================================================
+# Este fichero lo lees y lo editas tú. Las líneas que empiezan por # se ignoran.
+#
+#   id            nombre corto, sin espacios ni acentos. Es la clave.
+#   nombre        como quieres verlo en el gráfico y en el informe.
+#   clase         RV (renta variable) o RF (renta fija / efectivo).
+#   ticker        símbolo de Yahoo Finance. Si es efectivo, escribe EFECTIVO.
+#   modo          precio  = fondo o ETF con serie de precios (por defecto)
+#                 tipos   = bono modelado con su duración (necesita duracion)
+#                 fijo    = efectivo con una tasa constante (necesita tasa_pct)
+#   moneda        EUR o USD, la de la serie del ticker.
+#   fx            convertir = se convierte a EUR con el tipo de cambio
+#                 cubierto  = el fondo cubre la divisa
+#                 EUR       = ya está en euros
+#   ter_pct       comisión anual del fondo en %, la del DFI. 0,20 = 0,20%.
+#   banda_pct     desvío tolerado antes de traspasar. 5 = 5 puntos.
+#   w_min_pct     peso mínimo que admites para este fondo. 0 = sin mínimo.
+#   w_max_pct     peso máximo que admites. 100 = sin máximo.
+#   tasa_pct      solo en modo fijo: rentabilidad anual que asumes, en %.
+#   duracion      solo en modo tipos: duración en años del bono.
+#
+# Dónde mirar cada dato está explicado en entrada/LEEME.md.
+# ============================================================================
 id;nombre;clase;ticker;modo;moneda;fx;ter_pct;banda_pct;w_min_pct;w_max_pct;tasa_pct
 RV_MUNDO;MSCI World;RV;^990100-USD-STRD;precio;USD;convertir;0,20;5;0;90;
 RF_IG;Credito corporativo IG;RF;LQD;precio;USD;convertir;0,14;5;0;60;

@@ -1,3 +1,12 @@
+# ============================================================================
+# APORTACIONES  —  una fila por mes. Los meses que no aparezcan cuentan como 0
+# ============================================================================
+# fecha    mes en formato AAAA-MM. La primera fila define el mes 0 del plan.
+# importe  euros que entra ese mes, en positivo.
+#
+# Puedes añadir, quitar o poner importes distintos cuando quieras: el plan se
+# recoloca solo. Si un mes no aportas, no escribas la fila.
+# ============================================================================
 fecha;importe
 2026-12;1000
 2027-01;100

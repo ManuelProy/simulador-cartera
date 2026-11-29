@@ -114,6 +114,7 @@ VENTANA_COMUN_MINIMA = 500
 
 
 def sesiones_por_anio():
+    """Sesiones de bolsa en un año según el periodo usado."""
     return SESIONES_POR_ANIO
 
 
@@ -218,10 +219,12 @@ def gasto_anual(activo):
 
 
 def ids(activos):
+    """Lista de identificadores del registro, en el mismo orden que los pesos."""
     return [a["id"] for a in activos]
 
 
 def validar_registro(activos):
+    """Comprueba que cada ficha tiene lo mínimo y que los ids no se repiten."""
     if not activos:
         raise ValueError("el registro de activos está vacío")
     vistos = set()
@@ -255,16 +258,22 @@ CAMPOS_OPCIONALES = dict(custodia=0.0, coste_op=0.0, rotacion=0.0, arrastre=0.0,
 
 
 def _leer_csv(ruta):
-    """CSV tolerante: separador ; , o tab, BOM y coma decimal."""
+    """
+    CSV tolerante: separador ; , o tab, BOM, coma decimal y líneas de comentario
+    que empiezan por #, para poder anotar el fichero sin romperlo.
+    """
     with open(ruta, encoding="utf-8-sig") as f:
-        muestra = f.read(4096)
-    sep = max((";", ",", "\t"), key=muestra.count)
-    df = pd.read_csv(ruta, sep=sep, encoding="utf-8-sig", dtype=str)
+        lineas = [l for l in f.read().splitlines() if not l.lstrip().startswith("#")]
+    texto = "\n".join(lineas)
+    cabecera = lineas[0] if lineas else ""
+    sep = max((";", ",", "\t"), key=cabecera.count)
+    df = pd.read_csv(io.StringIO(texto), sep=sep, dtype=str)
     df.columns = [str(c).strip().lower() for c in df.columns]
     return df
 
 
 def _txt(valor):
+    """Normaliza una celda de CSV a texto limpio ('' si viene vacía)."""
     if valor is None:
         return ""
     try:
@@ -351,6 +360,7 @@ def cargar_aportaciones(ruta=None):
     base = min(f for f, _ in filas)
 
     def indice(mes):
+        """Índice del mes dentro de la agenda de aportaciones."""
         a1, b1 = map(int, base.split("-"))
         a2, b2 = map(int, mes.split("-"))
         return (a2 - a1) * 12 + (b2 - b1)
@@ -364,6 +374,7 @@ def cargar_aportaciones(ruta=None):
 
 
 def cargar_parametros(ruta=None):
+    """Lee entrada/parametros.json; {} si no existe."""
     ruta = ruta or RUTA_PARAMETROS
     return cargar_json(ruta) if os.path.exists(ruta) else {}
 
@@ -556,6 +567,7 @@ def descargar_activos(activos, ini=FECHA_INI, fin=FECHA_FIN, verbose=True):
 
 
 def bloques_disjuntos(n_obs, sesiones=SESIONES_POR_ANIO):
+    """Cuántos bloques independientes de un año caben en la serie."""
     return max(0, (n_obs - sesiones) // sesiones)
 
 
@@ -671,6 +683,7 @@ def gestionar_periodo(V, w, ap, activos, coste=COSTE_TRASPASO):
 
 
 def _meta(activos, esc):
+    """Precalcula gastos, duraciones y máscaras de tipos para un escenario."""
     n_rf = len([a for a in activos if a["modo"] == "tipos"])
     col_tipos = {}
     k = 0
@@ -751,6 +764,7 @@ def simular_hitos(w, esc, activos, aportaciones, V0=None, hitos=(36,),
 
 
 def estadisticos(V_final):
+    """Media, percentiles, mínimo y CVaR 5% de un vector de valores finales."""
     n = len(V_final)
     k5 = max(1, int(round(0.05 * n)))
     ordenado = np.sort(V_final)
@@ -765,6 +779,7 @@ def estadisticos(V_final):
 
 
 def aportaciones_por_periodo(horizonte=HORIZONTE):
+    """Vector de aportaciones por periodo: del CSV mensual o del plan anual."""
     ap = np.zeros(horizonte)
     if APORTACIONES_CSV is not None:
         for i, importe in APORTACIONES_CSV.items():
@@ -831,6 +846,7 @@ def reparar(w, mins, maxs, iteraciones=200):
 
 
 def muestrear_pesos(activos, n, rng, centro=None, concentracion=1.0):
+    """Genera carteras candidatas: símplex aleatorio y esquinas (todo en un activo)."""
     mins, maxs = _limites(activos)
     N = len(activos)
     salida, intentos = [], 0
@@ -866,6 +882,7 @@ def evaluar(pesos, esc, activos, ap, V0=None, hitos=None):
 
 
 def _factible(est, suelo_p10, suelo_cola, p_gar):
+    """True si la cartera cumple garantía y suelos con el margen exigido."""
     return (est["P10"] >= suelo_p10 and est["CVaR5"] >= suelo_cola
             and p_gar >= PROB_GARANTIA)
 
@@ -974,6 +991,7 @@ def regret_por_regimen(finalistas, activos, ap, V0, retornos, tipos,
 # 7. POLÍTICA Y ESTADO (persistencia)
 # ============================================================
 def hash_parametros(activos):
+    """Huella de los parámetros: si cambia, la política guardada caduca."""
     payload = dict(
         activos=[{k: a[k] for k in ("id", "modo", "ticker", "fx", "clase", "w_min", "w_max")}
                  for a in activos],
@@ -987,6 +1005,7 @@ def hash_parametros(activos):
 
 
 def cargar_json(ruta):
+    """Lee un JSON y devuelve None si el fichero no existe."""
     if not os.path.exists(ruta):
         return None
     with open(ruta, encoding="utf-8") as f:
@@ -994,6 +1013,7 @@ def cargar_json(ruta):
 
 
 def guardar_json(ruta, obj):
+    """Escribe un JSON con acentos legibles e indentado."""
     tmp = ruta + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=2, ensure_ascii=False)
@@ -1001,6 +1021,7 @@ def guardar_json(ruta, obj):
 
 
 def politica_vigente(politica, activos, forzar=False):
+    """Decide si la política guardada sirve o hay que recalcular."""
     if forzar or politica is None:
         return False, "sin política previa" if politica is None else "forzado"
     if politica.get("hash_parametros") != hash_parametros(activos):
@@ -1015,6 +1036,7 @@ def politica_vigente(politica, activos, forzar=False):
 
 
 def escribir_politica(pesos_dict, activos, est, datos, garantia=None):
+    """Guarda politica.json con pesos, garantía, datos y fecha de caducidad."""
     politica = dict(
         fecha_calculo=date.today().isoformat(),
         periodo=PERIODO,
@@ -1036,6 +1058,7 @@ def escribir_politica(pesos_dict, activos, est, datos, garantia=None):
 
 
 def cargar_politica(activos, requerida=True):
+    """Lee la política guardada; si no existe, pide ejecutar planificar."""
     pol = cargar_json(RUTA_POLITICA)
     if pol is None:
         if requerida:
@@ -1058,6 +1081,7 @@ def cargar_politica(activos, requerida=True):
 
 
 def cargar_estado(activos, requerida=True):
+    """Lee salida/estado.json: tus posiciones reales de cada fondo."""
     est = cargar_json(RUTA_ESTADO)
     if est is None:
         if requerida:
@@ -1093,6 +1117,7 @@ def valor_estado(estado, activos):
 # 8. INFORMES
 # ============================================================
 def pesos_objetivo(politica, activos):
+    """Traduce la política a un vector de pesos en el orden del registro."""
     return np.array([politica["pesos"][a["id"]] for a in activos], dtype=float)
 
 
@@ -1114,6 +1139,7 @@ def _mezcla_clase(w, mascara, objetivo):
 
 
 def tabla_deriva(activos, V, w_obj, ap):
+    """Compara el peso actual con el objetivo y marca quién se sale de banda."""
     total = V.sum() + ap
     peso = V / max(V.sum(), 1e-12)
     filas = []
@@ -1128,6 +1154,7 @@ def tabla_deriva(activos, V, w_obj, ap):
 
 
 def imprimir_deriva(tab, ap):
+    """Muestra la tabla de deriva con el desvío en puntos porcentuales."""
     print("\n" + "=" * 84)
     print("TABLA DE DERIVA")
     print("=" * 84)
@@ -1141,6 +1168,7 @@ def imprimir_deriva(tab, ap):
 
 
 def calcular_ordenes(activos, estado_valor, w_obj, ap, coste=COSTE_TRASPASO):
+    """Órdenes de compra sin ventas: reparte la aportación por déficit."""
     V_post, compras, traspasos = gestionar_periodo(
         estado_valor.reshape(1, -1), w_obj, ap, activos, coste
     )
@@ -1158,6 +1186,7 @@ def calcular_ordenes(activos, estado_valor, w_obj, ap, coste=COSTE_TRASPASO):
 
 
 def imprimir_ordenes(ordenes, movido, coste, vls):
+    """Lista las órdenes del mes con importe, participaciones y VL."""
     if not ordenes:
         print("\n>>> SIN ACCIÓN: no hay aportación ni desviaciones fuera de banda.")
         return
@@ -1192,6 +1221,7 @@ def tabla_instrucciones(w, esc, activos, ap, V0, i_escenario):
 
 
 def imprimir_instrucciones(filas, activos, final_mediano):
+    """Instrucciones de compra de un escenario concreto."""
     print("\n" + "=" * 100)
     print(f"INSTRUCCIONES POR PERIODO (escenario mediano)  —  capital final {final_mediano:,.2f} €")
     print("=" * 100)
@@ -1208,6 +1238,7 @@ def imprimir_instrucciones(filas, activos, final_mediano):
 
 
 def graficar_carteras(resultado, activos, ruta):
+    """Dispersión de las carteras exploradas (E[V] frente a P10)."""
     os.makedirs(os.path.dirname(ruta), exist_ok=True)
     fig, ax = plt.subplots(figsize=(11, 6), dpi=120)
     est = resultado["est_exp"]
@@ -1237,6 +1268,7 @@ def graficar_carteras(resultado, activos, ruta):
 
 
 def graficar_pesos(w, activos, ruta, titulo="Pesos objetivo por fondo"):
+    """Barras con el peso de cada fondo en la cartera elegida."""
     os.makedirs(os.path.dirname(ruta), exist_ok=True)
     fig, ax = plt.subplots(figsize=(9, 0.6 * len(activos) + 2), dpi=120)
     y = np.arange(len(activos))
@@ -1257,6 +1289,7 @@ def graficar_pesos(w, activos, ruta, titulo="Pesos objetivo por fondo"):
 
 
 def graficar_deriva(tab, ruta):
+    """Barras de desvío actual frente al objetivo, con la banda marcada."""
     os.makedirs(os.path.dirname(ruta), exist_ok=True)
     filas = tab["filas"]
     fig, ax = plt.subplots(figsize=(9, 0.6 * len(filas) + 2), dpi=120)
@@ -1286,16 +1319,19 @@ COLUMNAS_HIST = ["fecha_revision", "politica_fecha", "pesos_antes",
 
 
 def leer_historial():
+    """Lee salida/historial.csv como lista de diccionarios."""
     if not os.path.exists(RUTA_HISTORIAL):
         return pd.DataFrame(columns=COLUMNAS_HIST)
     return pd.read_csv(RUTA_HISTORIAL)
 
 
 def mes_actual():
+    """Mes en formato AAAA-MM, que es la clave del historial."""
     return date.today().strftime("%Y-%m")
 
 
 def anotar_historial(pol, pesos, ordenes, movido, forzar=False, activos=None):
+    """Añade la revisión del mes al historial (una fila por mes)."""
     activos = activos if activos is not None else ACTIVOS
     hist = leer_historial()
     mes = mes_actual()
@@ -1315,6 +1351,7 @@ def anotar_historial(pol, pesos, ordenes, movido, forzar=False, activos=None):
 
 
 def cerrar_mes():
+    """Marca el mes pendiente como ejecutado tras operar en la plataforma."""
     hist = leer_historial()
     if hist.empty:
         print("historial vacío: no hay nada que cerrar")
@@ -1339,6 +1376,7 @@ PERIODOS_REGIMEN = [
 
 
 def _planificar_detallado(forzar=False, seed=42, graficos=True):
+    """Cálculo completo con todo su volcado técnico; la salida la decide planificar()."""
     activos = cargar_registro()
     validar_registro(activos)
 
@@ -1707,6 +1745,7 @@ def balanceos(w, esc, activos, aportaciones, V0=None, coste=COSTE_TRASPASO):
 
 
 def escribir_balanceos(filas, ruta=None):
+    """balanceos.csv: probabilidad de traspaso e importe medio por mes."""
     ruta = ruta or os.path.join(DIR_SALIDA, "balanceos.csv")
     with open(ruta, "w", encoding="utf-8") as f:
         f.write("mes;probabilidad_rebalanceo;importe_medio_traspasado\n")
@@ -1877,6 +1916,7 @@ def ventanas_reales(activos, w, retornos, tipos, ap, V0, n_periodos=None):
 
 
 def resumen_ventanas(filas):
+    """Resume las ventanas reales: cuántas, cuántas pierden y la peor."""
     if not filas:
         return None
     finales = np.array([f["final"] for f in filas])
@@ -1890,6 +1930,7 @@ def resumen_ventanas(filas):
 
 
 def escribir_ventanas(filas, ruta=None):
+    """ventanas_reales.csv: valor final de cada periodo real de la historia."""
     ruta = ruta or os.path.join(DIR_SALIDA, "ventanas_reales.csv")
     with open(ruta, "w", encoding="utf-8") as f:
         f.write("desde;hasta;valor_final;aportado;ganancia\n")
@@ -1932,6 +1973,7 @@ def crear_estado_desde_politica(pol, activos, desde_cero=False):
 
 def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True,
                desde_cero=False):
+    """Revisa tus posiciones reales y emite las órdenes del mes."""
     activos = cargar_registro()
     validar_registro(activos)
     if cerrar:
@@ -1980,6 +2022,7 @@ def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True,
 # 12. TESTS
 # ============================================================
 def _toy(n=3, banda=0.05):
+    """Registro de prueba con n activos sintéticos de coste cero."""
     return [dict(id=f"A{i}", nombre=f"Activo {i}", clase="RV" if i < 2 else "RF",
                  modo="precio", ticker="X", moneda="EUR", fx="EUR",
                  ter=0.0, custodia=0.0, coste_op=0.0, rotacion=0.0, arrastre=0.0,
@@ -1987,6 +2030,7 @@ def _toy(n=3, banda=0.05):
 
 
 def _leer_referencia_binaria():
+    """Ejecuta simulador.py y extrae su fila de percentiles para comparar."""
     import re
     import subprocess
     env = dict(os.environ, MPLBACKEND="Agg")
@@ -2037,9 +2081,11 @@ def test_regresion_n2(verbose=True):
 
 
 def run_tests(con_regresion=True):
+    """Batería de comprobaciones del motor; devuelve cuántas pasan."""
     resultados = []
 
     def check(nombre, fn):
+        """Ejecuta un test y acumula su resultado sin abortar la batería."""
         try:
             fallos = fn() or []
             resultados.append((nombre, not fallos, "; ".join(fallos) if fallos else ""))
@@ -2047,6 +2093,7 @@ def run_tests(con_regresion=True):
             resultados.append((nombre, False, f"{type(e).__name__}: {e}"))
 
     def t_ventanas():
+        """Comprueba que las ventanas reales se cuentan bien y son deterministas."""
         ret, tip, _ = descargar_activos(ACTIVOS_REGRESION)
         meses = 24
         V0 = np.array([9000.0, 9000.0])
@@ -2064,6 +2111,7 @@ def run_tests(con_regresion=True):
         return []
 
     def t_conservacion():
+        """La aportación se conserva: no se crea ni se destruye dinero."""
         a = _toy(3)
         V = np.array([[6000.0, 3000.0, 1000.0]])
         w = np.array([0.5, 0.3, 0.2])
@@ -2077,12 +2125,14 @@ def run_tests(con_regresion=True):
         return []
 
     def t_sin_deriva():
+        """Cartera en objetivo: no debe emitir ninguna orden."""
         a = _toy(3)
         w = np.array([0.5, 0.3, 0.2])
         ordenes, _, movido = calcular_ordenes(a, (w * 10000.0), w, 0.0)
         return [] if not ordenes and movido == 0 else [f"esperaba SIN ACCIÓN: {ordenes}"]
 
     def t_deriva_dispara():
+        """Desvío por encima de la banda: debe traspasar exactamente el exceso."""
         a = _toy(3, banda=0.05)
         w = np.array([0.5, 0.3, 0.2])
         V = np.array([[6000.0, 3000.0, 1000.0]])    # A0 +10pp
@@ -2094,6 +2144,7 @@ def run_tests(con_regresion=True):
         return [] if abs(trasp.sum()) < 1e-6 else ["los traspasos no netean a cero"]
 
     def t_dentro_de_banda():
+        """Desvío por debajo de la banda: no debe traspasar."""
         a = _toy(3, banda=0.05)
         w = np.array([0.5, 0.3, 0.2])
         V = np.array([[5250.0, 2850.0, 1900.0]])    # A0 +2.5pp
@@ -2101,6 +2152,7 @@ def run_tests(con_regresion=True):
         return [] if np.allclose(trasp, 0) else [f"no debía traspasar: {trasp}"]
 
     def t_reproducibilidad():
+        """Misma semilla, mismos resultados."""
         rng = np.random.default_rng(0)
         base = rng.normal(0.01, 0.03, (200, 6, 2))
         a = _toy(2)
@@ -2110,12 +2162,14 @@ def run_tests(con_regresion=True):
         return [] if np.array_equal(v1, v2) else ["resultados distintos con la misma entrada"]
 
     def t_registro_flexible():
+        """El motor funciona con 2, 4 o 5 activos sin tocar código."""
         for act in (_toy(2), _toy(4), _toy(5)):
             w = np.full(len(act), 1.0 / len(act))
             gestionar_periodo(np.full((1, len(act)), 1000.0), w, 50.0, act)
         return []
 
     def t_pesos_validos():
+        """Los pesos elegidos suman uno y no son negativos."""
         a = _toy(4)
         P = muestrear_pesos(a, 200, np.random.default_rng(3))
         if not np.allclose(P.sum(axis=1), 1.0, atol=1e-9):
@@ -2231,6 +2285,7 @@ def escribir_notebook(destino=None):
     destino = destino or os.path.join(RAIZ, "simulador_cartera.ipynb")
 
     def celda(texto, tipo="code"):
+        """Construye una celda del notebook con el formato de nbformat."""
         d = {"cell_type": tipo, "metadata": {}, "source": texto.splitlines(True)}
         if tipo == "code":
             d.update(execution_count=None, outputs=[])
@@ -2324,6 +2379,7 @@ files.download("salida/politica.json")
 
 
 def main(argv=None):
+    """Punto de entrada: lee parámetros, despacha el modo y no devuelve nada."""
     p = argparse.ArgumentParser(description="Planificación y rebalanceo multi-activo")
     p.add_argument("--modo", choices=["planificar", "rebalanceo"], default="rebalanceo")
     p.add_argument("--forzar", action="store_true",
