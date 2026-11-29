@@ -48,6 +48,7 @@ simulador-cartera/
     ├── cartera_inicial.png     reparto inicial en euros
     ├── distribucion_final.png  valor final simulado
     ├── balanceos.csv     probabilidad de traspaso mes a mes
+    ├── ventanas_reales.csv  la cartera pasada por cada periodo real
     ├── politica.json     la política que ejecuta el rebalanceo
     ├── estado.json       tus posiciones reales (lo editas tú)
     └── historial.csv     qué se ordenó cada mes
@@ -97,10 +98,14 @@ fecha;importe
   "horizonte_meses": 120,
   "garantia_horizonte_meses": 120,
   "garantia_probabilidad": 0.90,
-  "escenarios": 10000,
+  "escenarios": 30000,
   "semilla": 42
 }
 ```
+
+`escenarios` son los sorteos del bootstrap. Subirlo reduce el ruido del sorteo,
+no la incertidumbre de verdad: eso lo mide `ventanas_reales.csv`, que pasa la
+cartera por cada periodo de 10 años que cabe en la historia.
 
 El separador y el decimal dan igual: se aceptan `;` y `,`, o `,` y `.`.
 `python cartera.py --rutas` te dice dónde está cada cosa y

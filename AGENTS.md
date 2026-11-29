@@ -67,3 +67,14 @@ fichero ejecutable pensado para pegarse en Colab.
   aportación cuando el total es cero, sin dividir por cero.
 - `--init-estado --desde-cero` crea estado con 0 € y todo el capital como
   aportación del mes, que es el caso de la primera compra real.
+
+## Ventanas reales (nov 2026)
+
+- `ventanas_reales()` recorre la historia con paso mensual y evalúa la cartera
+  con las fechas reales (`_escenario_ventana`), sin remuestreo. Es la única
+  prueba que el bootstrap no puede dar.
+- Discrepancia esperada: el bootstrap castiga (puede encadenar 2008 tras 2008) y
+  las ventanas reales son optimistas (solapadas, dentro de un ciclo alcista).
+  Las 132 ventanas de 10 años son en realidad ~6 independientes.
+- Los tests NO deben leer entrada/parametros.json: `aplicar_parametros()` se llama
+  al final de main(), después de --test, --rutas y --validar.

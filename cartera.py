@@ -1553,6 +1553,14 @@ def resumen_ejecutivo(d):
                  f"el 10% peor termina en {_num(p10)} € "
                  f"({('+' if p10-comp >= 0 else '') + _num(p10-comp)} €).")
 
+    ventanas = d.get("ventanas")
+    if ventanas:
+        L.append(f"  En las {ventanas['n']} ventanas reales de "
+                 f"{HORIZONTE / 12:.0f} años de la historia, se perdió dinero en "
+                 f"{_num((1 - ventanas['probabilidad']) * 100, 1)}% y la peor "
+                 f"({ventanas['peor_desde'][:7]} → {ventanas['peor_hasta'][:7]}) "
+                 f"acabó en {_num(ventanas['peor'])} €.")
+
     L.append("")
     L.append("QUÉ CUESTA Y QUÉ LA ROMPE")
     for c in d["comparaciones"]:
@@ -1607,6 +1615,21 @@ def escribir_informe(d, resumen, filas_balanceo=None, ruta=None):
             L.append("- Traspaso entre fondos en España: no tributa ni cuesta.")
         L.append("- Detalle mes a mes en `balanceos.csv`.")
         L.append("")
+    v = d.get("ventanas")
+    if v:
+        L.append("## Ventanas reales de la historia")
+        L.append("")
+        L.append(f"Cada ventana de {HORIZONTE/12:.0f} años que cabe en los datos, "
+                 f"empezando un mes más tarde cada vez: **{v['n']} ventanas**.")
+        L.append("")
+        L.append(f"- No se perdió dinero en **{_num(v['probabilidad']*100, 1)}%** de ellas.")
+        L.append(f"- Mediana: {_num(v['mediana'])} €. Mejor: {_num(v['mejor'])} €.")
+        L.append(f"- Peor: **{_num(v['peor'])} €** ({v['peor_desde'][:7]} → "
+                 f"{v['peor_hasta'][:7]}), "
+                 f"sobre {_num(v['aportado'])} € aportados.")
+        L.append("- Detalle en `ventanas_reales.csv`.")
+        L.append("")
+
     L.append("## Gráficos")
     L.append("")
     L.append("![Cartera inicial](cartera_inicial.png)")
@@ -1646,11 +1669,13 @@ def planificar(forzar=False, seed=42, graficos=True, detalle=False):
         print(buf.getvalue().rstrip())
         return d["politica"]
 
-    texto = resumen_ejecutivo(d)
-    print(texto)
-
     esc_bal = bootstrap(d["retornos"], d["tipos"], HORIZONTE, 1_000, seed=seed + 1)
     filas = balanceos(d["w"], esc_bal, d["activos"], d["ap"], d["V0"])
+    d["ventanas_filas"] = ventanas_reales(d["activos"], d["w"], d["retornos"],
+                                          d["tipos"], d["ap"], d["V0"])
+    d["ventanas"] = resumen_ventanas(d["ventanas_filas"])
+    texto = resumen_ejecutivo(d)
+    print(texto)
     rutas = escribir_salidas(d, texto, filas)
 
     if detalle:
@@ -1801,13 +1826,77 @@ def escribir_salidas(d, texto_resumen, filas_balanceo=None):
             coste_medio_por_anio=round(
                 sum(f["importe"] for f in filas_balanceo) * COSTE_TRASPASO / anios, 2),
             ruta=escribir_balanceos(filas_balanceo))
+    if d.get("ventanas_filas"):
+        escribir_ventanas(d["ventanas_filas"])
     rutas = dict(
-        resultado=escribir_resultado(d, extra=dict(balanceos=resumen_bal)),
+        resultado=escribir_resultado(
+            d, extra=dict(balanceos=resumen_bal, ventanas_reales=d.get("ventanas"))),
         cartera=graficar_cartera_inicial(d["activos"], d["w"], d["res"]["comp_gar"]),
         distribucion=graficar_distribucion_final(
             d["totales"][HORIZONTE], d["res"]["comp_gar"]),
         informe=escribir_informe(d, texto_resumen, filas_balanceo))
     return rutas
+
+
+
+def _escenario_ventana(retornos, tipos, inicio, n_periodos, sesiones):
+    """Un escenario determinista con las fechas reales, no remuestreadas."""
+    r_per = _retorno_periodo(retornos, sesiones)
+    n_obs = len(retornos)
+    idx = inicio + np.arange(n_periodos) * sesiones
+    if idx[-1] + sesiones > n_obs:
+        return None
+    esc = {"rp": r_per.iloc[idx].to_numpy()[None, :, :]}
+    if tipos.shape[1] > 0:
+        y = tipos.to_numpy()
+        esc["yt"] = y[idx][None]
+        esc["yn"] = y[np.minimum(idx + sesiones, n_obs - 1)][None]
+    return esc
+
+
+def ventanas_reales(activos, w, retornos, tipos, ap, V0, n_periodos=None):
+    """
+    La misma cartera pasada por cada ventana real de la historia, mes a mes de
+    inicio. Es la prueba que el bootstrap no puede dar: qué pasó de verdad.
+    """
+    n_periodos = n_periodos or HORIZONTE
+    sesiones = SESIONES_POR_PERIODO
+    span = n_periodos * sesiones
+    aportado = comprometido_en(n_periodos)
+    filas = []
+    for inicio in range(0, len(retornos) - span + 1, sesiones):
+        esc = _escenario_ventana(retornos, tipos, inicio, n_periodos, sesiones)
+        if esc is None:
+            continue
+        filas.append(dict(
+            desde=str(retornos.index[inicio].date()),
+            hasta=str(retornos.index[inicio + span - 1].date()),
+            final=float(np.asarray(simular(w, esc, activos, ap, V0)).ravel()[0]),
+            aportado=aportado))
+    return filas
+
+
+def resumen_ventanas(filas):
+    if not filas:
+        return None
+    finales = np.array([f["final"] for f in filas])
+    aportado = filas[0]["aportado"]
+    peor = min(filas, key=lambda f: f["final"])
+    return dict(n=len(filas),
+                probabilidad=float((finales >= aportado).mean()),
+                mediana=float(np.median(finales)),
+                peor=peor["final"], peor_desde=peor["desde"], peor_hasta=peor["hasta"],
+                mejor=float(finales.max()), aportado=aportado)
+
+
+def escribir_ventanas(filas, ruta=None):
+    ruta = ruta or os.path.join(DIR_SALIDA, "ventanas_reales.csv")
+    with open(ruta, "w", encoding="utf-8") as f:
+        f.write("desde;hasta;valor_final;aportado;ganancia\n")
+        for fila in filas:
+            f.write(f"{fila['desde']};{fila['hasta']};{fila['final']:.2f};"
+                    f"{fila['aportado']:.2f};{fila['final'] - fila['aportado']:.2f}\n")
+    return ruta
 
 
 # ============================================================
@@ -1957,6 +2046,23 @@ def run_tests(con_regresion=True):
         except Exception as e:
             resultados.append((nombre, False, f"{type(e).__name__}: {e}"))
 
+    def t_ventanas():
+        ret, tip, _ = descargar_activos(ACTIVOS_REGRESION)
+        meses = 24
+        V0 = np.array([9000.0, 9000.0])
+        ap = aportaciones_por_periodo(meses)
+        w = np.array([0.6, 0.4])
+        filas = ventanas_reales(ACTIVOS_REGRESION, w, ret, tip, ap, V0, n_periodos=meses)
+        esperadas = (len(ret) - meses * SESIONES_POR_PERIODO) // SESIONES_POR_PERIODO + 1
+        if len(filas) != esperadas:
+            return [f"{len(filas)} ventanas, se esperaban {esperadas}"]
+        if any(f["final"] <= 0 for f in filas):
+            return ["alguna ventana acaba con valor no positivo"]
+        otra = ventanas_reales(ACTIVOS_REGRESION, w, ret, tip, ap, V0, n_periodos=meses)
+        if filas[0]["final"] != otra[0]["final"]:
+            return ["el resultado no es determinista"]
+        return []
+
     def t_conservacion():
         a = _toy(3)
         V = np.array([[6000.0, 3000.0, 1000.0]])
@@ -2026,6 +2132,7 @@ def run_tests(con_regresion=True):
     check("registro con 2, 4 y 5 activos sin tocar el motor", t_registro_flexible)
     check("pesos válidos (suman 1, no negativos)", t_pesos_validos)
     if con_regresion:
+        check("ventanas reales deterministas y bien contadas", t_ventanas)
         check("regresión N=2 contra simulador.py", test_regresion_n2)
 
     print("\n" + "=" * 72)
@@ -2242,7 +2349,7 @@ def main(argv=None):
     p.add_argument("--test-rapido", action="store_true", dest="test_rapido",
                    help="tests sin el de regresión (no reejecuta simulador.py)")
     args = p.parse_args(argv)
-    aplicar_parametros()
+    asegurar_carpetas()
 
     if args.rutas:
         mostrar_rutas()
@@ -2259,6 +2366,8 @@ def main(argv=None):
     if args.test or args.test_rapido:
         run_tests(con_regresion=not args.test_rapido)
         return
+    # Los parámetros de entrada/ no deben alterar los tests: se aplican al trabajar.
+    aplicar_parametros()
     if args.modo == "planificar":
         planificar(forzar=args.forzar, seed=args.seed,
                    graficos=not args.sin_graficos, detalle=args.detalle)
