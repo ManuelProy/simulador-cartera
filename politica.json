@@ -1,16 +1,16 @@
 {
   "fecha_calculo": "2026-11-29",
   "periodo": "M",
-  "horizonte_periodos": 60,
-  "hash_parametros": "b33f1df0f0f2db36",
+  "horizonte_periodos": 120,
+  "hash_parametros": "45dc81bbab30190a",
   "cadencia_meses": 3,
   "pesos": {
-    "RV_MUNDO": 0.06539331485952173,
-    "RV_EM": 0.05667108562321851,
-    "RF_IG": 0.11579105498689928,
-    "RF_LINKER": 0.12496351221293843,
-    "RF_HY": 0.07584074666947646,
-    "RF_EFECTIVO": 0.5613402856479457
+    "RV_MUNDO": 0.7534561201839747,
+    "RV_EM": 0.010829348961335951,
+    "RF_IG": 0.1541970866263045,
+    "RF_LINKER": 0.005558548718775963,
+    "RF_HY": 0.035051932079658295,
+    "RF_EFECTIVO": 0.04090696342995077
   },
   "bandas": {
     "RV_MUNDO": 0.05,
@@ -53,18 +53,18 @@
     "cola_eur": 780.0
   },
   "estadisticos": {
-    "E": 1520.4459074913527,
-    "P10": 1359.3005822152663,
-    "P50": 1503.051624708623,
-    "P90": 1701.5295415798973,
-    "Min": 1192.1358196580788,
-    "CVaR5": 1291.1551302540392
+    "E": 2443.269842745215,
+    "P10": 1360.371047160244,
+    "P50": 2276.690030323887,
+    "P90": 3733.563895729343,
+    "Min": 467.83480784097355,
+    "CVaR5": 1011.9478461632546
   },
   "garantia": {
-    "horizonte_periodos": 36,
+    "horizonte_periodos": 120,
     "probabilidad": 0.9,
     "capital_comprometido": 1300.0,
-    "cumplimiento": 0.9285
+    "cumplimiento": 0.9185
   },
   "datos": {
     "desde": "2007-04-12",

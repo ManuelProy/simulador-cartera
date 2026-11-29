@@ -54,7 +54,7 @@ SESIONES_POR_PERIODO = {"M": 21, "A": 252}[PERIODO]
 SESIONES_POR_ANIO = 252
 FACTOR_TIEMPO = SESIONES_POR_PERIODO / SESIONES_POR_ANIO
 
-HORIZONTE = {"M": 60, "A": 12}[PERIODO]   # mensual: 5 años; anual: 12 años
+HORIZONTE = {"M": 120, "A": 12}[PERIODO]  # mensual: 10 años; anual: 12 años
 N_PERIODOS_BLOQUE = SESIONES_POR_ANIO // SESIONES_POR_PERIODO
 
 V_INICIAL = 1_000.0
@@ -68,7 +68,7 @@ TAIL_FLOOR_FRAC = 0.60
 # Garantía principal: probabilidad de no perder el capital comprometido en un
 # plazo concreto. Es la restricción que de verdad manda; los suelos P10/CVaR
 # de arriba actúan sobre el horizonte completo y rara vez filtran.
-HORIZONTE_GARANTIA = 36      # periodos (meses) en los que se exige la garantía
+HORIZONTE_GARANTIA = 120     # periodos (meses) en los que se exige la garantía
 PROB_GARANTIA = 0.90
 # Margen de selección: no se elige una cartera que cumpla justo en el límite,
 # porque el 90,0% medido con 10.000 escenarios tiene ±0,3% de error de muestreo.
@@ -1253,6 +1253,9 @@ def _planificar_detallado(forzar=False, seed=42, graficos=True):
 
     regret = regret_por_regimen(res["pesos"], activos, ap, V0, retornos, tipos,
                                 PERIODOS_REGIMEN)
+    if regret is None:
+        print(f"\n  Análisis por regímenes omitido: con horizonte de {HORIZONTE/12:.0f} años")
+        print("  no quedan sub-ventanas históricas con bloques suficientes.")
     if regret is not None:
         print("\n  Minimax regret entre regímenes (criterio de robustez):")
         for i, r in enumerate(regret["regret"]):
@@ -1339,7 +1342,8 @@ def resumen_ejecutivo(d):
         L.append(f"    la mejor posible es {_num(mejor*100, 1)}%. Se elige esa, no la más rentable.")
     L.append(f"  {_num(p_gar*100, 1)}% de los escenarios no pierden dinero a "
              f"{HORIZONTE_GARANTIA/12:.0f} años. Exiges {_num(PROB_GARANTIA*100)}%.")
-    L.append(f"  {_num(p_largo*100, 1)}% a {HORIZONTE/12:.0f} años.")
+    if HORIZONTE != HORIZONTE_GARANTIA:
+        L.append(f"  {_num(p_largo*100, 1)}% a {HORIZONTE/12:.0f} años.")
     if p_gar < 1.0:
         L.append(f"  1 de cada {max(2, round(1/(1-p_gar)))} acaba por debajo de lo aportado; "
                  f"el 10% peor termina en {_num(p10)} € "
@@ -1775,7 +1779,7 @@ reales del pasado (block bootstrap de 2007-2024, que incluye 2008 y 2022).
 import cartera as C
 importlib.reload(C)
 
-C.HORIZONTE_GARANTIA = 36
+C.HORIZONTE_GARANTIA = 120
 C.PROB_GARANTIA = 0.90
 C.V_INICIAL = 1_000.0
 C.PLAN_ANUAL = {0: 100.0, 1: 100.0, 2: 100.0}
