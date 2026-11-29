@@ -78,3 +78,19 @@ fichero ejecutable pensado para pegarse en Colab.
   Las 132 ventanas de 10 años son en realidad ~6 independientes.
 - Los tests NO deben leer entrada/parametros.json: `aplicar_parametros()` se llama
   al final de main(), después de --test, --rutas y --validar.
+
+## El óptimo no es estable (nov 2026)
+
+Cambiar solo el proxy de renta fija mueve la cartera entera, con los mismos datos
+de entrada:
+
+| proxy RF | pesos | garantía |
+|---|---|---|
+| LQD (USD, 8 años) | 84% RV / 14% RF / 2% efectivo | 91,7% |
+| IEAC.AS (€ corp) | 90% RV / 8% RF / 2% efectivo | 99,9% |
+| IBGS.AS (€ govt 1-3a) | 24% RV / 35% RF / 41% efectivo | 94,5% |
+
+Dos bonos parecidos dan carteras opuestas. La causa es la muestra: 2010-2024 es
+un mercado alcista de bonos y de bolsa, y las ventanas de 10 años se solapan
+(~2 independientes). Conclusión operativa: no reoptimizar por el número. Los
+pesos de LQD (84/14/2) son la configuración conservadora.
