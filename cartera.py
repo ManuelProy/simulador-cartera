@@ -1428,7 +1428,21 @@ def planificar(forzar=False, seed=42, graficos=True, detalle=False):
 # ============================================================
 # 11. MODO REBALANCEO
 # ============================================================
-def crear_estado_desde_politica(pol, activos):
+def crear_estado_desde_politica(pol, activos, desde_cero=False):
+    """
+    Estado inicial. Con desde_cero=True las posiciones quedan a 0 y todo el
+    capital entra como aportación del mes: es el caso de quien aún no ha
+    invertido nada y quiere las órdenes de compra de la primera vez.
+    """
+    if desde_cero:
+        fondos = {a["id"]: dict(participaciones=0.0, vl=100.0, valor=0.0) for a in activos}
+        estado = dict(fecha=date.today().isoformat(), aportacion_mes=float(V_INICIAL),
+                      fondos=fondos)
+        guardar_json(RUTA_ESTADO, estado)
+        print(f"estado.json creado desde cero: 0 € invertidos y "
+              f"{V_INICIAL:,.0f} € como aportación de este mes.")
+        print("Las órdenes de la primera compra van a continuación.")
+        return estado
     V0 = np.full(len(activos), V_INICIAL / len(activos))
     fondos = {}
     for i, a in enumerate(activos):
@@ -1442,7 +1456,8 @@ def crear_estado_desde_politica(pol, activos):
     return estado
 
 
-def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True):
+def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True,
+               desde_cero=False):
     activos = cargar_registro()
     validar_registro(activos)
     if cerrar:
@@ -1462,7 +1477,7 @@ def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True):
 
     estado = cargar_estado(activos, requerida=not init_estado)
     if init_estado:
-        estado = crear_estado_desde_politica(pol, activos)
+        estado = crear_estado_desde_politica(pol, activos, desde_cero=desde_cero)
 
     V = valor_estado(estado, activos)
     ap = float(estado.get("aportacion_mes", 0.0))
@@ -1479,7 +1494,9 @@ def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True):
         print(f"  AVISO: compras {comprado:,.2f} € != aportación {ap:,.2f} €")
 
     if ordenes:
-        anotar_historial(pol, V / V.sum(), ordenes, movido, forzar, activos)
+        total = float(V.sum())
+        pesos_actuales = V / total if total > 0 else np.asarray(w_obj, dtype=float)
+        anotar_historial(pol, pesos_actuales, ordenes, movido, forzar, activos)
 
     if graficos:
         print(f"  gráfico: {graficar_deriva(tab, os.path.join(RAIZ, 'graficos', 'deriva.png'))}")
@@ -1817,6 +1834,8 @@ def main(argv=None):
     p.add_argument("--cerrar", action="store_true", help="marca el mes como ejecutado")
     p.add_argument("--init-estado", action="store_true", dest="init_estado",
                    help="crea estado.json con la política actual")
+    p.add_argument("--desde-cero", action="store_true", dest="desde_cero",
+                   help="con --init-estado: 0 EUR invertidos y todo como aportación")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--sin-graficos", action="store_true", dest="sin_graficos")
     p.add_argument("--validar", action="store_true",
@@ -1854,7 +1873,8 @@ def main(argv=None):
                    graficos=not args.sin_graficos, detalle=args.detalle)
     else:
         rebalanceo(forzar=args.forzar, init_estado=args.init_estado,
-                   cerrar=args.cerrar, graficos=not args.sin_graficos)
+                   cerrar=args.cerrar, graficos=not args.sin_graficos,
+                   desde_cero=args.desde_cero)
 
 
 if __name__ == "__main__":

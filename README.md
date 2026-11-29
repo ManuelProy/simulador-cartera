@@ -30,6 +30,7 @@ La primera vez en modo rebalanceo:
 
 ```bash
 python cartera.py --modo rebalanceo --init-estado   # crea estado.json (demo)
+python cartera.py --modo rebalanceo --init-estado --desde-cero   # si aún no has invertido nada
 ```
 
 ## El objetivo y la restricción
