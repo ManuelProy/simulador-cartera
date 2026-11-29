@@ -1,0 +1,4 @@
+id;nombre;clase;ticker;modo;moneda;fx;ter_pct;banda_pct;w_min_pct;w_max_pct;tasa_pct
+RV_MUNDO;MSCI World;RV;^990100-USD-STRD;precio;USD;convertir;0,20;5;0;90;
+RF_IG;Credito corporativo IG;RF;LQD;precio;USD;convertir;0,14;5;0;60;
+RF_EFECTIVO;Monetario o cuenta remunerada;RF;EFECTIVO;fijo;EUR;EUR;0,10;5;0;100;1,5

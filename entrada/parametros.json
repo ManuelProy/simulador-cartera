@@ -1,0 +1,12 @@
+{
+  "capital_inicial": 1000.0,
+  "horizonte_meses": 120,
+  "garantia_horizonte_meses": 120,
+  "garantia_probabilidad": 0.9,
+  "escenarios": 10000,
+  "escenarios_exploracion": 1500,
+  "margen_garantia": 0.01,
+  "suelo_p10_frac": 1.0,
+  "suelo_cola_frac": 0.6,
+  "semilla": 42
+}

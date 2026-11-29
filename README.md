@@ -33,6 +33,79 @@ python cartera.py --modo rebalanceo --init-estado   # crea estado.json (demo)
 python cartera.py --modo rebalanceo --init-estado --desde-cero   # sin nada invertido
 ```
 
+## Estructura de carpetas
+
+```
+simulador-cartera/
+├── cartera.py            el motor, no hace falta tocarlo
+├── entrada/              LO QUE ALIMENTAS TÚ
+│   ├── activos.csv       fichas de tus fondos
+│   ├── aportaciones.csv  cuánto y cuándo pones dinero
+│   └── parametros.json   capital, horizonte y garantía
+└── salida/               LO QUE GENERA EL PROGRAMA
+    ├── informe.md        resumen legible con los gráficos
+    ├── resultado.json    pesos, euros, garantía y percentiles
+    ├── cartera_inicial.png     reparto inicial en euros
+    ├── distribucion_final.png  valor final simulado
+    ├── balanceos.csv     probabilidad de traspaso mes a mes
+    ├── politica.json     la política que ejecuta el rebalanceo
+    ├── estado.json       tus posiciones reales (lo editas tú)
+    └── historial.csv     qué se ordenó cada mes
+```
+
+Solo se editan los tres ficheros de `entrada/`. Todo lo demás es salida del
+programa: si lo cambias a mano, la próxima ejecución lo sobrescribe.
+
+### `entrada/activos.csv`
+
+Cuatro columnas obligatorias y el resto opcional:
+
+```csv
+id;nombre;clase;ticker
+RV_MUNDO;MSCI World;RV;^990100-USD-STRD
+RF_IG;Credito corporativo IG;RF;LQD
+RF_EFECTIVO;Monetario o cuenta remunerada;RF;EFECTIVO;fijo;;;0,10;5;0;100;1,5
+```
+
+| columna | obligatoria | qué es |
+|---|---|---|
+| `id` | sí | nombre corto sin espacios |
+| `nombre` | no | como quieres verlo en los gráficos |
+| `clase` | sí | `RV` o `RF` |
+| `ticker` | sí | símbolo de Yahoo Finance (o `EFECTIVO` si es efectivo) |
+| `modo` | no | `precio` (por defecto), `tipos` o `fijo` |
+| `ter_pct` | no | gasto corriente en %, por defecto 0,20 |
+| `banda_pct` | no | desviación tolerada antes de traspasar, por defecto 5 |
+| `w_min_pct` / `w_max_pct` | no | peso mínimo y máximo admitido |
+| `tasa_pct` | solo `modo=fijo` | rentabilidad anual del efectivo |
+
+### `entrada/aportaciones.csv`
+
+Una fila por mes. Los meses que no aparecen son cero.
+
+```csv
+fecha;importe
+2026-12;1000
+2027-01;100
+```
+
+### `entrada/parametros.json`
+
+```json
+{
+  "capital_inicial": 1000,
+  "horizonte_meses": 120,
+  "garantia_horizonte_meses": 120,
+  "garantia_probabilidad": 0.90,
+  "escenarios": 10000,
+  "semilla": 42
+}
+```
+
+El separador y el decimal dan igual: se aceptan `;` y `,`, o `,` y `.`.
+`python cartera.py --rutas` te dice dónde está cada cosa y
+`python cartera.py --validar` comprueba que hay datos de cada fondo.
+
 ## El objetivo y la restricción
 
 Tres parámetros al principio de `cartera.py`:
