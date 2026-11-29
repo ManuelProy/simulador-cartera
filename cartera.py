@@ -2240,18 +2240,18 @@ def validar_datos(activos):
     print("=" * 80)
     print("VALIDACIÓN DE DATOS")
     print("=" * 80)
-    print(f"{'id':<12}{'ticker':<11}{'desde':<12}{'hasta':<12}{'sesiones':>9}{'bloques':>8}")
+    print(f"{'id':<12}{'ticker':<20}{'desde':<12}{'hasta':<12}{'sesiones':>9}{'bloques':>8}")
     inicios, fallos = {}, []
     for a in activos:
         try:
             s = _descargar_serie(a["ticker"], FECHA_INI, FECHA_FIN)
             inicios[a["id"]] = s.index[0]
-            print(f"{a['id']:<12}{a['ticker']:<11}{str(s.index[0].date()):<12}"
+            print(f"{a['id']:<12}{a['ticker'][:19]:<20}{str(s.index[0].date()):<12}"
                   f"{str(s.index[-1].date()):<12}{len(s):>9}"
                   f"{bloques_disjuntos(len(s)):>8}")
         except Exception as e:
             fallos.append(a["id"])
-            print(f"{a['id']:<12}{a['ticker']:<11}ERROR: {type(e).__name__}: {e}")
+            print(f"{a['id']:<12}{a['ticker'][:19]:<20}ERROR: {type(e).__name__}: {e}")
 
     if fallos:
         print(f"\n  sin datos: {fallos}. Revisa el ticker o usa un proxy con historia.")

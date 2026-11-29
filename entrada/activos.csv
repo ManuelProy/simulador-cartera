@@ -21,9 +21,13 @@
 #   tasa_pct      solo en modo fijo: rentabilidad anual que asumes, en %.
 #   duracion      solo en modo tipos: duración en años del bono.
 #
+# RV_MUNDO se simula con el índice MSCI World y no con el fondo real: la clase
+# P de Fidelity (IE00BYX5NX33) solo tiene NAV desde 2018 y dejaría la ventana
+# común en 5 bloques. Su TER real es 0,12% y va en ter_pct.
+#
 # Dónde mirar cada dato está explicado en entrada/LEEME.md.
 # ============================================================================
 id;nombre;clase;ticker;modo;moneda;fx;ter_pct;banda_pct;w_min_pct;w_max_pct;tasa_pct
-RV_MUNDO;MSCI World;RV;^990100-USD-STRD;precio;USD;convertir;0,20;5;0;90;
+RV_MUNDO;MSCI World (IE00BYX5NX33);RV;^990100-USD-STRD;precio;USD;convertir;0,12;5;0;90;
 RF_IG;Credito corporativo IG;RF;LQD;precio;USD;convertir;0,14;5;0;60;
 RF_EFECTIVO;Monetario o cuenta remunerada;RF;EFECTIVO;fijo;EUR;EUR;0,10;5;0;100;1,5
