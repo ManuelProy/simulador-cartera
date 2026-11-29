@@ -4,11 +4,11 @@
 # fecha    mes en formato AAAA-MM. La primera fila define el mes 0 del plan.
 # importe  euros que entra ese mes, en positivo.
 #
-# Puedes añadir, quitar o poner importes distintos cuando quieras: el plan se
-# recoloca solo. Si un mes no aportas, no escribas la fila.
+# Ajustado a la capacidad real: 100 EUR/mes durante 10 años. Cambia el importe
+# de cada fila si tu ahorro mensual cambia; el plan se recoloca solo.
 # ============================================================================
 fecha;importe
-2026-12;1000
+2026-12;100
 2027-01;100
 2027-02;100
 2027-03;100

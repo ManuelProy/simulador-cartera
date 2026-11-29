@@ -116,3 +116,13 @@ cartera y te dice qué garantía tiene.
 
 Los ids son los de `activos.csv` y tienen que sumar 1. Los que no aparezcan
 cuentan como cero. `--modo rebalanceo` usará esos pesos para las órdenes del mes.
+
+## Capacidad de ahorro
+
+El importe mensual no cambia la probabilidad de no perder: cambia el tamaño del
+resultado. Con 70/30 a 10 años, la garantía se queda entre el 86% y el 87% tanto
+aportando 50 €/mes como 250 €/mes. Lo que sí la mueve es el peso en bolsa y el
+horizonte.
+
+Por eso, si tu capacidad de ahorro cambia, basta con editar `aportaciones.csv`:
+no hace falta recalcular ni reoptimizar nada.

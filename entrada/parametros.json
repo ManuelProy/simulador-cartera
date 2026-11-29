@@ -1,5 +1,5 @@
 {
-  "capital_inicial": 1000.0,
+  "capital_inicial": 500.0,
   "horizonte_meses": 120,
   "garantia_horizonte_meses": 120,
   "garantia_probabilidad": 0.9,
