@@ -16,22 +16,41 @@ reparto sin ventas y traspasos internos por umbral de desviación.
 Dependencias: numpy, pandas, yfinance
 """
 
+import argparse
+
 import numpy as np
 import pandas as pd
 import yfinance as yf
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mtick
 
+
+def _args_simulador(argv=None):
+    p = argparse.ArgumentParser(
+        description="Simulador binario RF/RV. Por defecto arranca sin nada invertido.")
+    p.add_argument("--rf", type=float, default=0.0,
+                   help="euros ya invertidos en renta fija (por defecto 0)")
+    p.add_argument("--rv", type=float, default=0.0,
+                   help="euros ya invertidos en renta variable (por defecto 0)")
+    p.add_argument("--sims", type=int, default=None,
+                   help="número de escenarios (por defecto 10.000)")
+    return p.parse_known_args(argv)[0]
+
+
+_ARGS = _args_simulador()
+
 # ============================================================
 # 1. ESTADO INICIAL DE LA CARTERA Y PLAN DE APORTACIONES
 # ============================================================
-# Saldo actual ya invertido antes de ejecutar esta revisión (total = 18.000 €).
-# Ajusta V_rf_actual y V_rv_actual según cómo tengas repartido tu capital hoy.
-V_rf_actual = 9_000.0   # (€) Valor actual en tu fondo de Renta Fija
-V_rv_actual = 9_000.0   # (€) Valor actual en tu fondo de Renta Variable
+# Lo que ya tienes invertido HOY. Por defecto cero: si aún no has comprado nada,
+# la cartera se construye con las aportaciones. Cámbialo por CLI, sin tocar código:
+#     python simulador.py --rf 9000 --rv 9000
+#     python simulador.py --rf 0 --rv 0 --sims 2000
+V_rf_actual = _ARGS.rf   # (€) ya invertido en renta fija
+V_rv_actual = _ARGS.rv   # (€) ya invertido en renta variable
 
 n_periodos = 12
-n_sims     = 10_000
+n_sims     = _ARGS.sims or 10_000
 N_SIMS_SUB = 2_000      # sub-periodos: menos sims porque hay menos datos
 
 # Aportaciones futuras por periodo (t = 0 es la próxima aportación)
@@ -522,7 +541,7 @@ print("\n" + "=" * 68)
 print("ACCIÓN INMEDIATA (t=0)")
 print("=" * 68)
 print(f"  Cartera actual: {V_rf_actual:,.0f} € RF / {V_rv_actual:,.0f} € RV "
-      f"({V_rv_actual/capital_inicial*100:.1f}% RV)")
+      f"({(V_rv_actual/capital_inicial*100 if capital_inicial else 0.0):.1f}% RV)")
 print(f"  Objetivo:       {w_opt_rf*100:.0f}% RF / {w_opt_rv*100:.0f}% RV")
 print(f"\n  Aportación t=0: {aportaciones[0]:,.0f} €")
 print(f"  → Comprar RF:   {filas[0]['Comprar_RF']:,.2f} €")

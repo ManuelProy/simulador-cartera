@@ -57,3 +57,13 @@ fichero ejecutable pensado para pegarse en Colab.
 - `modo="fijo"` (+ campo `tasa`) modela efectivo sin serie de precios. Es el único activo
   que sostiene una garantía del 90% a 3 años, porque todo lo demás tiene duración o divisa.
 - El notebook se regenera con `python cartera.py --notebook`. No editarlo a mano.
+
+## Estado inicial (nov 2026)
+
+- `simulador.py` arranca por defecto **sin nada invertido** (`--rf 0 --rv 0`); el
+  estado histórico 9000/9000 hay que pasarlo explícito. El test de regresión lo
+  hace así para seguir comparando contra el modelo original.
+- En `cartera.py`, `V_INICIAL = 0` es válido: `gestionar_periodo` reparte la
+  aportación cuando el total es cero, sin dividir por cero.
+- `--init-estado --desde-cero` crea estado con 0 € y todo el capital como
+  aportación del mes, que es el caso de la primera compra real.

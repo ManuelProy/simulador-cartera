@@ -1516,7 +1516,8 @@ def _leer_referencia_binaria():
     import re
     import subprocess
     env = dict(os.environ, MPLBACKEND="Agg")
-    r = subprocess.run([sys.executable, os.path.join(RAIZ, "simulador.py")],
+    r = subprocess.run([sys.executable, os.path.join(RAIZ, "simulador.py"),
+                        "--rf", "9000", "--rv", "9000"],
                        capture_output=True, text=True, env=env, timeout=1800)
     if r.returncode != 0:
         raise RuntimeError(f"simulador.py falló: {r.stderr[-500:]}")
