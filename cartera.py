@@ -17,7 +17,9 @@ bootstrap cada vez que se revisa la cartera.
 """
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import sys
@@ -1133,7 +1135,7 @@ PERIODOS_REGIMEN = [
 ]
 
 
-def planificar(forzar=False, seed=42, graficos=True):
+def _planificar_detallado(forzar=False, seed=42, graficos=True):
     activos = cargar_registro()
     validar_registro(activos)
 
@@ -1146,7 +1148,7 @@ def planificar(forzar=False, seed=42, graficos=True):
     if vigente:
         print("  No se recalcula: los pesos no deben moverse por ruido de bootstrap.")
         print("  Usa --forzar para recalcular igualmente.")
-        return previa
+        return dict(estado="vigente", motivo=motivo, politica=previa, activos=activos)
 
     retornos, tipos, avisos = descargar_activos(activos)
     for a in avisos:
@@ -1213,10 +1215,26 @@ def planificar(forzar=False, seed=42, graficos=True):
         print(f"    {h:>3} periodos ({h/12:>4.1f} años)   P(no perder) {p*100:>5.1f}%"
               f"   sobre {comp:,.0f} €{marca}")
 
-    # Referencias para juzgar si los suelos aprietan de verdad (Paso 10 del plan)
-    rf_mask = np.array([a["clase"] == "RF" for a in activos])
-    rv_mask = ~rf_mask
-    print("\n  Referencias para juzgar los suelos:")
+    # Lo que cuesta la garantía: la alternativa agresiva y la de no arriesgar nada
+    rv_mask = np.array([a["clase"] == "RV" for a in activos])
+    rf_mask = ~rv_mask
+    comparaciones = []
+    opciones = [("60% en bolsa", _mezcla_clase(w, rv_mask, 0.60))]
+    fijos = [i for i, a in enumerate(activos) if a["modo"] == "fijo"]
+    if fijos:
+        w_caja = np.zeros(len(activos))
+        w_caja[fijos[0]] = 1.0
+        opciones.append(("todo en efectivo", w_caja))
+    for etiqueta, w_ref in opciones:
+        if w_ref is None:
+            continue
+        f_ref, tot_ref = simular_hitos(w_ref, res["esc_fin"], activos, ap, V0,
+                                       hitos=[HORIZONTE_GARANTIA])
+        comparaciones.append(dict(
+            etiqueta=etiqueta, E=float(np.mean(f_ref)),
+            p=float((tot_ref[HORIZONTE_GARANTIA] >= res["comp_gar"]).mean())))
+
+    print("\n  Referencias para juzgar si los suelos:")
     for etiqueta, w_ref in (
         ("100% RF", _renormalizar(w, rf_mask)),
         ("60/40 (60% RV)", _mezcla_clase(w, rv_mask, 0.60)),
@@ -1267,7 +1285,144 @@ def planificar(forzar=False, seed=42, graficos=True):
         for r in (graficar_carteras(res, activos, os.path.join(RAIZ, "graficos", "carteras.png")),
                   graficar_pesos(w, activos, os.path.join(RAIZ, "graficos", "pesos.png"))):
             print(f"  gráfico: {r}")
-    return pol
+    return dict(estado="calculado", motivo=motivo, politica=pol, activos=activos,
+                w=w, est_opt=est_opt, res=res, ap=ap, V0=V0, hitos=hitos,
+                totales=totales, comparaciones=comparaciones, datos=datos,
+                retornos=retornos, avisos=avisos)
+
+
+
+# ============================================================
+# 10b. PRESENTACIÓN: RESUMEN E INFORME
+# ============================================================
+ANCHO = 78
+
+
+def _num(x, dec=0):
+    """Formato español: 18.300 y 92,9."""
+    return f"{x:,.{dec}f}".replace(",", "@").replace(".", ",").replace("@", ".")
+
+
+def resumen_ejecutivo(d):
+    """Lo que hay que leer: decisión, garantía y qué cuesta. Sin jerga."""
+    activos, w, res = d["activos"], d["w"], d["res"]
+    i_opt = res["i_opt"]
+    comp = res["comp_gar"]
+    p_gar = float(res["p_gar"][i_opt])
+    p_largo = float((d["totales"][HORIZONTE] >= comprometido_en(HORIZONTE)).mean())
+    p10 = float(np.percentile(d["totales"][HORIZONTE_GARANTIA], 10))
+    rv = float(sum(p for p, a in zip(w, activos) if a["clase"] == "RV"))
+
+    L = ["=" * ANCHO,
+         f"DECISIÓN — {_num(TOTAL_COMPROMETIDO)} € comprometidos "
+         f"({_num(V_INICIAL)} de inicio + {_num(sum(PLAN_ANUAL.values()))} en aportaciones)",
+         "=" * ANCHO]
+    for i in np.argsort(-w):
+        if w[i] < 0.0005:
+            continue
+        L.append(f"  {_num(TOTAL_COMPROMETIDO * w[i]):>9} €   {_num(w[i]*100, 1):>5}%   "
+                 f"{activos[i]['nombre']}")
+    L.append("")
+    L.append(f"  Renta variable {_num(rv*100, 1)}%   |   renta fija y efectivo {_num((1-rv)*100, 1)}%")
+
+    if d.get("avisos"):
+        L.append("")
+        L.append("AVISOS SOBRE LOS DATOS")
+        for av in d["avisos"][:4]:
+            L.append(f"  · {av}")
+
+    L.append("")
+    L.append("GARANTÍA")
+    if not res["fact"][i_opt]:
+        mejor = float(max(res["p_gar"]))
+        L.append(f"  ⚠ NO SE CUMPLE. Ninguna cartera llega al {PROB_GARANTIA:.0%};")
+        L.append(f"    la mejor posible es {_num(mejor*100, 1)}%. Se elige esa, no la más rentable.")
+    L.append(f"  {_num(p_gar*100, 1)}% de los escenarios no pierden dinero a "
+             f"{HORIZONTE_GARANTIA/12:.0f} años. Exiges {_num(PROB_GARANTIA*100)}%.")
+    L.append(f"  {_num(p_largo*100, 1)}% a {HORIZONTE/12:.0f} años.")
+    if p_gar < 1.0:
+        L.append(f"  1 de cada {max(2, round(1/(1-p_gar)))} acaba por debajo de lo aportado; "
+                 f"el 10% peor termina en {_num(p10)} € "
+                 f"({('+' if p10-comp >= 0 else '') + _num(p10-comp)} €).")
+
+    L.append("")
+    L.append("QUÉ CUESTA Y QUÉ LA ROMPE")
+    for c in d["comparaciones"]:
+        dif = c["E"] - d["est_opt"]["E"]
+        sdif = ("+" if dif >= 0 else "") + _num(dif)
+        veredicto = "cumple" if c["p"] >= PROB_GARANTIA else "no cumple"
+        L.append(f"  {c['etiqueta']:<18}{_num(c['E']):>9} € de media "
+                 f"({sdif:>7} €), garantía {_num(c['p']*100, 1):>5}% -> {veredicto}")
+    L.append(f"  {'la cartera elegida':<18}{_num(d['est_opt']['E']):>9} € de media, "
+             f"garantía {_num(p_gar*100, 1):>5}% -> cumple")
+
+    L.append("")
+    L.append("SIGUIENTE PASO")
+    L.append("  1. python cartera.py --modo rebalanceo --init-estado")
+    L.append("  2. edita estado.json con tus participaciones y VL reales")
+    L.append("  3. cada mes: python cartera.py --modo rebalanceo --forzar")
+    L.append("")
+    L.append("Detalle técnico: --detalle  |  informe completo: informe.md")
+    return "\n".join(L)
+
+
+def escribir_informe(d, resumen, ruta=None):
+    """El mismo resumen, con la tabla por horizonte y los límites del modelo."""
+    ruta = ruta or os.path.join(RAIZ, "informe.md")
+    L = [f"# Informe de cartera — {date.today().isoformat()}", "", "```", resumen, "```", ""]
+
+    L.append("## Garantía por horizonte")
+    L.append("")
+    L.append("| años | capital aportado | P(no perder) | percentil 10 |")
+    L.append("|---|---|---|---|")
+    for h in d["hitos"]:
+        v = d["totales"][h]
+        c = comprometido_en(h)
+        L.append(f"| {h/12:.0f} | {_num(c)} € | {_num((v >= c).mean()*100, 1)}% | "
+                 f"{_num(np.percentile(v, 10))} € |")
+
+    L.append("")
+    L.append("## Cómo se ha calculado")
+    L.append("")
+    dat = d["datos"]
+    L.append(f"- Ventana: {dat['desde']} → {dat['hasta']} ({dat['bloques']} bloques "
+             f"anuales independientes, {dat['n_sims']:,} escenarios).")
+    L.append(f"- Restricción: no perder el capital comprometido en al menos "
+             f"{_num(PROB_GARANTIA*100)}% de los escenarios a {HORIZONTE_GARANTIA} meses, "
+             f"con {_num(MARGEN_GARANTIA*100)} pp de margen.")
+    L.append("- Objetivo: maximizar el valor esperado dentro de lo que cumple.")
+    L.append("")
+
+    L.append("## Límites de este informe")
+    L.append("")
+    L.append(f"- {dat['bloques']} bloques anuales es poco para estimar una cola: el "
+             "resultado es indicativo, no una promesa.")
+    L.append("- Los activos por defecto son proxies en USD convertidos a EUR; el riesgo "
+             "divisa pesa más que el bono a tres años.")
+    L.append("- Los costes son los del registro; tu plataforma puede cobrar otros.")
+    L.append("- No es asesoramiento financiero.")
+    open(ruta, "w", encoding="utf-8").write("\n".join(L) + "\n")
+    return ruta
+
+
+def planificar(forzar=False, seed=42, graficos=True, detalle=False):
+    """Cálculo silencioso + resumen legible. El detalle técnico va tras --detalle."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        d = _planificar_detallado(forzar=forzar, seed=seed, graficos=graficos)
+
+    if d["estado"] != "calculado":
+        print(buf.getvalue().rstrip())
+        return d["politica"]
+
+    texto = resumen_ejecutivo(d)
+    print(texto)
+    ruta = escribir_informe(d, texto)
+    if detalle:
+        print()
+        print(buf.getvalue().rstrip())
+    print(f"\n  informe escrito: {ruta}")
+    return d["politica"]
 
 
 # ============================================================
@@ -1670,6 +1825,8 @@ def main(argv=None):
                    help="muestra dónde se lee y escribe cada fichero")
     p.add_argument("--plantilla", action="store_true",
                    help="escribe activos.ejemplo.json para editar tus fondos")
+    p.add_argument("--detalle", action="store_true",
+                   help="añade el volcado técnico al resumen de la planificación")
     p.add_argument("--notebook", action="store_true",
                    help="regenera simulador_cartera.ipynb con este mismo motor")
     p.add_argument("--test", action="store_true", help="ejecuta los tests y sale")
@@ -1693,7 +1850,8 @@ def main(argv=None):
         run_tests(con_regresion=not args.test_rapido)
         return
     if args.modo == "planificar":
-        planificar(forzar=args.forzar, seed=args.seed, graficos=not args.sin_graficos)
+        planificar(forzar=args.forzar, seed=args.seed,
+                   graficos=not args.sin_graficos, detalle=args.detalle)
     else:
         rebalanceo(forzar=args.forzar, init_estado=args.init_estado,
                    cerrar=args.cerrar, graficos=not args.sin_graficos)

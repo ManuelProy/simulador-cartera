@@ -23,6 +23,7 @@ python cartera.py --modo rebalanceo     # lee la cartera real -> órdenes del me
 python cartera.py --test                # comprueba que todo sigue cuadrando
 python cartera.py --rutas               # dónde lee y escribe cada fichero
 python cartera.py --notebook            # regenera el notebook de Colab
+python cartera.py --modo planificar --detalle   # añade el volcado técnico
 ```
 
 La primera vez en modo rebalanceo:
