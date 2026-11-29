@@ -1,0 +1,90 @@
+{
+  "fecha": "2026-11-29",
+  "horizonte_meses": 120,
+  "horizonte_anios": 10.0,
+  "garantia_horizonte_meses": 120,
+  "capital_inicial": 1000.0,
+  "capital_comprometido": 13900.0,
+  "garantia_exigida": 0.9,
+  "garantia_obtenida": 0.9153,
+  "garantia_cumplida": true,
+  "pesos": {
+    "RV_MUNDO": 0.841557,
+    "RF_IG": 0.137798,
+    "RF_EFECTIVO": 0.020645
+  },
+  "euros_iniciales": {
+    "RV_MUNDO": 11697.64,
+    "RF_IG": 1915.39,
+    "RF_EFECTIVO": 286.97
+  },
+  "esperado": {
+    "E": 21149.45,
+    "P10": 14320.37,
+    "P50": 20964.11,
+    "P90": 28134.4,
+    "CVaR5": 11071.57,
+    "Min": 6207.94
+  },
+  "por_horizonte": {
+    "12_meses": {
+      "anios": 1.0,
+      "aportado": 3100.0,
+      "probabilidad_no_perder": 0.7499,
+      "mediana": 3336.66,
+      "percentil_10": 3043.67
+    },
+    "24_meses": {
+      "anios": 2.0,
+      "aportado": 4300.0,
+      "probabilidad_no_perder": 0.8163,
+      "mediana": 4825.34,
+      "percentil_10": 4109.04
+    },
+    "36_meses": {
+      "anios": 3.0,
+      "aportado": 5500.0,
+      "probabilidad_no_perder": 0.8456,
+      "mediana": 6442.72,
+      "percentil_10": 5151.22
+    },
+    "60_meses": {
+      "anios": 5.0,
+      "aportado": 7900.0,
+      "probabilidad_no_perder": 0.858,
+      "mediana": 9994.95,
+      "percentil_10": 7405.13
+    },
+    "120_meses": {
+      "anios": 10.0,
+      "aportado": 13900.0,
+      "probabilidad_no_perder": 0.9153,
+      "mediana": 20964.11,
+      "percentil_10": 14320.37
+    }
+  },
+  "datos": {
+    "desde": "2003-12-02",
+    "hasta": "2024-12-31",
+    "sesiones": 5271,
+    "bloques": 19,
+    "n_sims": 30000,
+    "semilla": 42
+  },
+  "balanceos": {
+    "media_por_anio": 0.13,
+    "importe_medio_por_anio": 89.35,
+    "coste_medio_por_anio": 0.0,
+    "ruta": "/workspace/project/salida/balanceos.csv"
+  },
+  "ventanas_reales": {
+    "n": 132,
+    "probabilidad": 0.9924242424242424,
+    "mediana": NaN,
+    "peor": 17971.98546165463,
+    "peor_desde": "2004-03-04",
+    "peor_hasta": "2014-04-14",
+    "mejor": NaN,
+    "aportado": 13900.0
+  }
+}

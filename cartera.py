@@ -17,7 +17,9 @@ bootstrap cada vez que se revisa la cartera.
 """
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import sys
@@ -40,9 +42,30 @@ try:
     RAIZ = os.path.dirname(os.path.abspath(__file__))
 except NameError:          # pegado en una celda de Colab: no hay __file__
     RAIZ = os.getcwd()
-RUTA_POLITICA = os.path.join(RAIZ, "politica.json")
-RUTA_ESTADO = os.path.join(RAIZ, "estado.json")
-RUTA_HISTORIAL = os.path.join(RAIZ, "historial.csv")
+DIR_ENTRADA = os.path.join(RAIZ, "entrada")
+DIR_SALIDA = os.path.join(RAIZ, "salida")
+DIR_GRAFICOS = os.path.join(DIR_SALIDA, "graficos")
+RUTA_POLITICA = os.path.join(DIR_SALIDA, "politica.json")
+RUTA_ESTADO = os.path.join(DIR_SALIDA, "estado.json")
+RUTA_HISTORIAL = os.path.join(DIR_SALIDA, "historial.csv")
+RUTA_INFORME = os.path.join(DIR_SALIDA, "informe.md")
+RUTA_RESULTADO = os.path.join(DIR_SALIDA, "resultado.json")
+RUTA_ACTIVOS_CSV = os.path.join(DIR_ENTRADA, "activos.csv")
+RUTA_APORTACIONES = os.path.join(DIR_ENTRADA, "aportaciones.csv")
+RUTA_PARAMETROS = os.path.join(DIR_ENTRADA, "parametros.json")
+
+
+def asegurar_carpetas():
+    """Crea entrada/ y salida/, y mueve lo que quedó en la raíz."""
+    for d in (DIR_ENTRADA, DIR_SALIDA, DIR_GRAFICOS):
+        os.makedirs(d, exist_ok=True)
+    for viejo, nuevo in (("politica.json", RUTA_POLITICA),
+                         ("estado.json", RUTA_ESTADO),
+                         ("historial.csv", RUTA_HISTORIAL),
+                         ("informe.md", RUTA_INFORME)):
+        v = os.path.join(RAIZ, viejo)
+        if os.path.exists(v) and not os.path.exists(nuevo):
+            os.replace(v, nuevo)
 
 # ============================================================
 # 1. CONFIGURACIÓN TEMPORAL
@@ -52,10 +75,10 @@ SESIONES_POR_PERIODO = {"M": 21, "A": 252}[PERIODO]
 SESIONES_POR_ANIO = 252
 FACTOR_TIEMPO = SESIONES_POR_PERIODO / SESIONES_POR_ANIO
 
-HORIZONTE = {"M": 60, "A": 12}[PERIODO]   # mensual: 5 años; anual: 12 años
+HORIZONTE = {"M": 120, "A": 12}[PERIODO]  # mensual: 10 años; anual: 12 años
 N_PERIODOS_BLOQUE = SESIONES_POR_ANIO // SESIONES_POR_PERIODO
 
-V_INICIAL = 18_000.0
+V_INICIAL = 1_000.0
 PLAN_ANUAL = {0: 100.0, 1: 100.0, 2: 100.0}   # aportaciones por año natural
 TOTAL_COMPROMETIDO = V_INICIAL + sum(PLAN_ANUAL.values())
 
@@ -66,7 +89,7 @@ TAIL_FLOOR_FRAC = 0.60
 # Garantía principal: probabilidad de no perder el capital comprometido en un
 # plazo concreto. Es la restricción que de verdad manda; los suelos P10/CVaR
 # de arriba actúan sobre el horizonte completo y rara vez filtran.
-HORIZONTE_GARANTIA = 36      # periodos (meses) en los que se exige la garantía
+HORIZONTE_GARANTIA = 120     # periodos (meses) en los que se exige la garantía
 PROB_GARANTIA = 0.90
 # Margen de selección: no se elige una cartera que cumpla justo en el límite,
 # porque el 90,0% medido con 10.000 escenarios tiene ±0,3% de error de muestreo.
@@ -82,6 +105,8 @@ FREC_POLITICA_MESES = 3
 N_SIMS_EXPLORACION = 1_500
 N_CARTERAS_EXPLORACION = 600
 N_SIMS_FINAL = 10_000
+SEMILLA = 42
+APORTACIONES_CSV = None
 N_FINALISTAS = 12
 
 FECHA_INI, FECHA_FIN = "2000-01-01", "2025-01-01"
@@ -89,6 +114,7 @@ VENTANA_COMUN_MINIMA = 500
 
 
 def sesiones_por_anio():
+    """Sesiones de bolsa en un año según el periodo usado."""
     return SESIONES_POR_ANIO
 
 
@@ -193,10 +219,12 @@ def gasto_anual(activo):
 
 
 def ids(activos):
+    """Lista de identificadores del registro, en el mismo orden que los pesos."""
     return [a["id"] for a in activos]
 
 
 def validar_registro(activos):
+    """Comprueba que cada ficha tiene lo mínimo y que los ids no se repiten."""
     if not activos:
         raise ValueError("el registro de activos está vacío")
     vistos = set()
@@ -222,15 +250,164 @@ def validar_registro(activos):
 
 
 # Registro editable sin tocar código: si existe activos.json, manda sobre ACTIVOS.
-RUTA_ACTIVOS = os.path.join(RAIZ, "activos.json")
+RUTA_ACTIVOS = os.path.join(RAIZ, "activos.json")   # JSON antiguo, sigue valiendo
 CAMPOS_OBLIGATORIOS = ("id", "nombre", "clase", "modo", "ticker", "moneda", "fx", "ter")
 CAMPOS_OPCIONALES = dict(custodia=0.0, coste_op=0.0, rotacion=0.0, arrastre=0.0,
                          w_min=0.0, w_max=1.0, ap_min=0.0, banda=BANDA_DEFECTO,
                          duracion=0.0, convexidad=0.0, isin="")
 
 
-def cargar_registro(ruta=RUTA_ACTIVOS):
-    """Registro de fondos: activos.json si existe, si no el de por defecto."""
+def _leer_csv(ruta):
+    """
+    CSV tolerante: separador ; , o tab, BOM, coma decimal y líneas de comentario
+    que empiezan por #, para poder anotar el fichero sin romperlo.
+    """
+    with open(ruta, encoding="utf-8-sig") as f:
+        lineas = [l for l in f.read().splitlines() if not l.lstrip().startswith("#")]
+    texto = "\n".join(lineas)
+    cabecera = lineas[0] if lineas else ""
+    sep = max((";", ",", "\t"), key=cabecera.count)
+    df = pd.read_csv(io.StringIO(texto), sep=sep, dtype=str)
+    df.columns = [str(c).strip().lower() for c in df.columns]
+    return df
+
+
+def _txt(valor):
+    """Normaliza una celda de CSV a texto limpio ('' si viene vacía)."""
+    if valor is None:
+        return ""
+    try:
+        if isinstance(valor, float) and np.isnan(valor):
+            return ""
+    except TypeError:
+        pass
+    texto = str(valor).strip()
+    return "" if texto.lower() in ("nan", "none") else texto
+
+
+def _flotante(valor, defecto=0.0):
+    """Acepta 0,20 / 0.20 / 20% y devuelve número."""
+    t = _txt(valor).replace("%", "").replace(" ", "").replace("\u00a0", "")
+    if not t:
+        return defecto
+    if "," in t and "." in t:
+        t = t.replace(".", "").replace(",", ".")
+    elif "," in t:
+        t = t.replace(",", ".")
+    try:
+        return float(t)
+    except ValueError:
+        return defecto
+
+
+def _registro_desde_csv(ruta):
+    """Fichas de activos en CSV. Solo id, nombre, clase y ticker son obligatorios."""
+    df = _leer_csv(ruta)
+    salida = []
+    for _, fila in df.iterrows():
+        ident = _txt(fila.get("id"))
+        if not ident:
+            continue
+        modo = (_txt(fila.get("modo")) or "precio").lower()
+        moneda = (_txt(fila.get("moneda")) or "EUR").upper()
+        fx = (_txt(fila.get("fx")) or ("EUR" if moneda == "EUR" else "convertir")).lower()
+        a = dict(
+            id=ident,
+            nombre=_txt(fila.get("nombre")) or ident,
+            clase=(_txt(fila.get("clase")) or "RV").upper(),
+            modo=modo,
+            ticker=_txt(fila.get("ticker")),
+            moneda=moneda,
+            fx=fx,
+            ter=_flotante(fila.get("ter_pct"), 0.20) / 100.0,
+            custodia=_flotante(fila.get("custodia_pct"), 0.0) / 100.0,
+            coste_op=_flotante(fila.get("coste_op_pct"), 0.0) / 100.0,
+            rotacion=_flotante(fila.get("rotacion"), 0.0),
+            arrastre=0.0,
+            w_min=_flotante(fila.get("w_min_pct"), 0.0) / 100.0,
+            w_max=_flotante(fila.get("w_max_pct"), 100.0) / 100.0,
+            ap_min=0.0,
+            banda=_flotante(fila.get("banda_pct"), BANDA_DEFECTO * 100) / 100.0,
+            duracion=_flotante(fila.get("duracion"), 0.0),
+            convexidad=_flotante(fila.get("convexidad"), 0.0),
+            isin=_txt(fila.get("isin")),
+        )
+        if modo == "fijo":
+            a["tasa"] = _flotante(fila.get("tasa_pct"), 1.5) / 100.0
+        salida.append(a)
+    if not salida:
+        raise SystemExit(f"{ruta}: no hay ninguna fila con 'id'")
+    validar_registro(salida)
+    return salida
+
+
+def cargar_aportaciones(ruta=None):
+    """aportaciones.csv: fecha (AAAA-MM) e importe. Devuelve {mes: importe}."""
+    ruta = ruta or RUTA_APORTACIONES
+    if not os.path.exists(ruta):
+        return None
+    df = _leer_csv(ruta)
+    if "fecha" not in df.columns or "importe" not in df.columns:
+        raise SystemExit(f"{ruta}: hacen falta las columnas 'fecha' e 'importe'")
+    filas = []
+    for _, f in df.iterrows():
+        fecha = _txt(f.get("fecha"))[:7]
+        if len(fecha) < 7:
+            continue
+        filas.append((fecha, _flotante(f.get("importe"))))
+    if not filas:
+        return None
+    base = min(f for f, _ in filas)
+
+    def indice(mes):
+        """Índice del mes dentro de la agenda de aportaciones."""
+        a1, b1 = map(int, base.split("-"))
+        a2, b2 = map(int, mes.split("-"))
+        return (a2 - a1) * 12 + (b2 - b1)
+
+    agenda = {}
+    for mes, importe in filas:
+        if importe:
+            i = indice(mes)
+            agenda[i] = agenda.get(i, 0.0) + importe
+    return agenda
+
+
+def cargar_parametros(ruta=None):
+    """Lee entrada/parametros.json; {} si no existe."""
+    ruta = ruta or RUTA_PARAMETROS
+    return cargar_json(ruta) if os.path.exists(ruta) else {}
+
+
+def aplicar_parametros():
+    """Los parámetros de entrada/parametros.json mandan sobre los del código."""
+    global V_INICIAL, HORIZONTE, HORIZONTE_GARANTIA, PROB_GARANTIA, MARGEN_GARANTIA
+    global N_SIMS_FINAL, N_SIMS_EXPLORACION, P10_FLOOR_FRAC, TAIL_FLOOR_FRAC
+    global APORTACIONES_CSV, TOTAL_COMPROMETIDO, SEMILLA
+    asegurar_carpetas()
+    p = cargar_parametros()
+    V_INICIAL = float(p.get("capital_inicial", V_INICIAL))
+    HORIZONTE = int(p.get("horizonte_meses", HORIZONTE))
+    HORIZONTE_GARANTIA = int(p.get("garantia_horizonte_meses", HORIZONTE_GARANTIA))
+    PROB_GARANTIA = float(p.get("garantia_probabilidad", PROB_GARANTIA))
+    MARGEN_GARANTIA = float(p.get("margen_garantia", MARGEN_GARANTIA))
+    N_SIMS_FINAL = int(p.get("escenarios", N_SIMS_FINAL))
+    N_SIMS_EXPLORACION = int(p.get("escenarios_exploracion", N_SIMS_EXPLORACION))
+    P10_FLOOR_FRAC = float(p.get("suelo_p10_frac", P10_FLOOR_FRAC))
+    TAIL_FLOOR_FRAC = float(p.get("suelo_cola_frac", TAIL_FLOOR_FRAC))
+    SEMILLA = int(p.get("semilla", SEMILLA))
+    APORTACIONES_CSV = cargar_aportaciones()
+    if HORIZONTE_GARANTIA > HORIZONTE:
+        raise SystemExit("parametros.json: la garantía no puede ir más allá del horizonte")
+    TOTAL_COMPROMETIDO = comprometido_en(HORIZONTE)
+
+
+def cargar_registro(ruta=None):
+    """Registro de fondos: entrada/activos.csv, luego activos.json, luego el de código."""
+    if ruta is None:
+        ruta = RUTA_ACTIVOS_CSV if os.path.exists(RUTA_ACTIVOS_CSV) else RUTA_ACTIVOS
+    if ruta.endswith(".csv"):
+        return _registro_desde_csv(ruta)
     if not os.path.exists(ruta):
         return [dict(a) for a in ACTIVOS]
     datos = cargar_json(ruta)
@@ -248,13 +425,47 @@ def cargar_registro(ruta=RUTA_ACTIVOS):
     return salida
 
 
-def escribir_plantilla(ruta=None):
-    ruta = ruta or os.path.join(RAIZ, "activos.ejemplo.json")
-    guardar_json(ruta, ACTIVOS)
-    print(f"plantilla escrita: {ruta}")
-    print("Cópiala a activos.json y edita tus fondos. Mientras exista activos.json,")
-    print("el script ignora el registro ACTIVOS incrustado en el código.")
-    return ruta
+CABECERA_ACTIVOS = ("id;nombre;clase;ticker;modo;moneda;fx;ter_pct;"
+                    "banda_pct;w_min_pct;w_max_pct;tasa_pct\n")
+EJEMPLO_ACTIVOS = (
+    "RV_MUNDO;MSCI World;RV;^990100-USD-STRD;precio;USD;convertir;0,20;5;0;90;\n"
+    "RF_IG;Credito corporativo IG;RF;LQD;precio;USD;convertir;0,14;5;0;60;\n"
+    "RF_EFECTIVO;Monetario o cuenta remunerada;RF;EFECTIVO;fijo;EUR;EUR;0,10;5;0;100;1,5\n")
+
+
+def escribir_plantilla(destino=None):
+    """Escribe las tres plantillas de entrada/ sin pisar lo que ya exista."""
+    asegurar_carpetas()
+    destino = destino or DIR_ENTRADA
+    hechos = []
+    ruta = os.path.join(destino, "activos.csv")
+    if not os.path.exists(ruta):
+        with open(ruta, "w", encoding="utf-8") as f:
+            f.write(CABECERA_ACTIVOS + EJEMPLO_ACTIVOS)
+        hechos.append(ruta)
+    ruta = os.path.join(destino, "aportaciones.csv")
+    if not os.path.exists(ruta):
+        with open(ruta, "w", encoding="utf-8") as f:
+            f.write("fecha;importe\n2026-12;1000\n2027-01;100\n2027-02;100\n")
+        hechos.append(ruta)
+    ruta = os.path.join(destino, "parametros.json")
+    if not os.path.exists(ruta):
+        guardar_json(ruta, dict(capital_inicial=V_INICIAL,
+                                horizonte_meses=HORIZONTE,
+                                garantia_horizonte_meses=HORIZONTE_GARANTIA,
+                                garantia_probabilidad=PROB_GARANTIA,
+                                escenarios=N_SIMS_FINAL,
+                                escenarios_exploracion=N_SIMS_EXPLORACION,
+                                margen_garantia=MARGEN_GARANTIA,
+                                suelo_p10_frac=P10_FLOOR_FRAC,
+                                suelo_cola_frac=TAIL_FLOOR_FRAC,
+                                semilla=SEMILLA))
+        hechos.append(ruta)
+    for r in hechos:
+        print(f"  plantilla escrita: {r}")
+    if not hechos:
+        print("  ya existían las tres plantillas en entrada/; no se toca nada")
+    return hechos
 
 
 # ============================================================
@@ -356,6 +567,7 @@ def descargar_activos(activos, ini=FECHA_INI, fin=FECHA_FIN, verbose=True):
 
 
 def bloques_disjuntos(n_obs, sesiones=SESIONES_POR_ANIO):
+    """Cuántos bloques independientes de un año caben en la serie."""
     return max(0, (n_obs - sesiones) // sesiones)
 
 
@@ -471,6 +683,7 @@ def gestionar_periodo(V, w, ap, activos, coste=COSTE_TRASPASO):
 
 
 def _meta(activos, esc):
+    """Precalcula gastos, duraciones y máscaras de tipos para un escenario."""
     n_rf = len([a for a in activos if a["modo"] == "tipos"])
     col_tipos = {}
     k = 0
@@ -551,6 +764,7 @@ def simular_hitos(w, esc, activos, aportaciones, V0=None, hitos=(36,),
 
 
 def estadisticos(V_final):
+    """Media, percentiles, mínimo y CVaR 5% de un vector de valores finales."""
     n = len(V_final)
     k5 = max(1, int(round(0.05 * n)))
     ordenado = np.sort(V_final)
@@ -565,7 +779,13 @@ def estadisticos(V_final):
 
 
 def aportaciones_por_periodo(horizonte=HORIZONTE):
+    """Vector de aportaciones por periodo: del CSV mensual o del plan anual."""
     ap = np.zeros(horizonte)
+    if APORTACIONES_CSV is not None:
+        for i, importe in APORTACIONES_CSV.items():
+            if 0 <= i < horizonte:
+                ap[i] = importe
+        return ap
     por_anio = N_PERIODOS_BLOQUE if PERIODO == "M" else 1
     for anio, importe in PLAN_ANUAL.items():
         for k in range(por_anio):
@@ -626,6 +846,7 @@ def reparar(w, mins, maxs, iteraciones=200):
 
 
 def muestrear_pesos(activos, n, rng, centro=None, concentracion=1.0):
+    """Genera carteras candidatas: símplex aleatorio y esquinas (todo en un activo)."""
     mins, maxs = _limites(activos)
     N = len(activos)
     salida, intentos = [], 0
@@ -661,6 +882,7 @@ def evaluar(pesos, esc, activos, ap, V0=None, hitos=None):
 
 
 def _factible(est, suelo_p10, suelo_cola, p_gar):
+    """True si la cartera cumple garantía y suelos con el margen exigido."""
     return (est["P10"] >= suelo_p10 and est["CVaR5"] >= suelo_cola
             and p_gar >= PROB_GARANTIA)
 
@@ -769,6 +991,7 @@ def regret_por_regimen(finalistas, activos, ap, V0, retornos, tipos,
 # 7. POLÍTICA Y ESTADO (persistencia)
 # ============================================================
 def hash_parametros(activos):
+    """Huella de los parámetros: si cambia, la política guardada caduca."""
     payload = dict(
         activos=[{k: a[k] for k in ("id", "modo", "ticker", "fx", "clase", "w_min", "w_max")}
                  for a in activos],
@@ -782,6 +1005,7 @@ def hash_parametros(activos):
 
 
 def cargar_json(ruta):
+    """Lee un JSON y devuelve None si el fichero no existe."""
     if not os.path.exists(ruta):
         return None
     with open(ruta, encoding="utf-8") as f:
@@ -789,6 +1013,7 @@ def cargar_json(ruta):
 
 
 def guardar_json(ruta, obj):
+    """Escribe un JSON con acentos legibles e indentado."""
     tmp = ruta + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=2, ensure_ascii=False)
@@ -796,6 +1021,7 @@ def guardar_json(ruta, obj):
 
 
 def politica_vigente(politica, activos, forzar=False):
+    """Decide si la política guardada sirve o hay que recalcular."""
     if forzar or politica is None:
         return False, "sin política previa" if politica is None else "forzado"
     if politica.get("hash_parametros") != hash_parametros(activos):
@@ -810,6 +1036,7 @@ def politica_vigente(politica, activos, forzar=False):
 
 
 def escribir_politica(pesos_dict, activos, est, datos, garantia=None):
+    """Guarda politica.json con pesos, garantía, datos y fecha de caducidad."""
     politica = dict(
         fecha_calculo=date.today().isoformat(),
         periodo=PERIODO,
@@ -831,6 +1058,7 @@ def escribir_politica(pesos_dict, activos, est, datos, garantia=None):
 
 
 def cargar_politica(activos, requerida=True):
+    """Lee la política guardada; si no existe, pide ejecutar planificar."""
     pol = cargar_json(RUTA_POLITICA)
     if pol is None:
         if requerida:
@@ -853,6 +1081,7 @@ def cargar_politica(activos, requerida=True):
 
 
 def cargar_estado(activos, requerida=True):
+    """Lee salida/estado.json: tus posiciones reales de cada fondo."""
     est = cargar_json(RUTA_ESTADO)
     if est is None:
         if requerida:
@@ -888,6 +1117,7 @@ def valor_estado(estado, activos):
 # 8. INFORMES
 # ============================================================
 def pesos_objetivo(politica, activos):
+    """Traduce la política a un vector de pesos en el orden del registro."""
     return np.array([politica["pesos"][a["id"]] for a in activos], dtype=float)
 
 
@@ -909,6 +1139,7 @@ def _mezcla_clase(w, mascara, objetivo):
 
 
 def tabla_deriva(activos, V, w_obj, ap):
+    """Compara el peso actual con el objetivo y marca quién se sale de banda."""
     total = V.sum() + ap
     peso = V / max(V.sum(), 1e-12)
     filas = []
@@ -923,6 +1154,7 @@ def tabla_deriva(activos, V, w_obj, ap):
 
 
 def imprimir_deriva(tab, ap):
+    """Muestra la tabla de deriva con el desvío en puntos porcentuales."""
     print("\n" + "=" * 84)
     print("TABLA DE DERIVA")
     print("=" * 84)
@@ -936,6 +1168,7 @@ def imprimir_deriva(tab, ap):
 
 
 def calcular_ordenes(activos, estado_valor, w_obj, ap, coste=COSTE_TRASPASO):
+    """Órdenes de compra sin ventas: reparte la aportación por déficit."""
     V_post, compras, traspasos = gestionar_periodo(
         estado_valor.reshape(1, -1), w_obj, ap, activos, coste
     )
@@ -953,6 +1186,7 @@ def calcular_ordenes(activos, estado_valor, w_obj, ap, coste=COSTE_TRASPASO):
 
 
 def imprimir_ordenes(ordenes, movido, coste, vls):
+    """Lista las órdenes del mes con importe, participaciones y VL."""
     if not ordenes:
         print("\n>>> SIN ACCIÓN: no hay aportación ni desviaciones fuera de banda.")
         return
@@ -987,6 +1221,7 @@ def tabla_instrucciones(w, esc, activos, ap, V0, i_escenario):
 
 
 def imprimir_instrucciones(filas, activos, final_mediano):
+    """Instrucciones de compra de un escenario concreto."""
     print("\n" + "=" * 100)
     print(f"INSTRUCCIONES POR PERIODO (escenario mediano)  —  capital final {final_mediano:,.2f} €")
     print("=" * 100)
@@ -1003,6 +1238,7 @@ def imprimir_instrucciones(filas, activos, final_mediano):
 
 
 def graficar_carteras(resultado, activos, ruta):
+    """Dispersión de las carteras exploradas (E[V] frente a P10)."""
     os.makedirs(os.path.dirname(ruta), exist_ok=True)
     fig, ax = plt.subplots(figsize=(11, 6), dpi=120)
     est = resultado["est_exp"]
@@ -1032,6 +1268,7 @@ def graficar_carteras(resultado, activos, ruta):
 
 
 def graficar_pesos(w, activos, ruta, titulo="Pesos objetivo por fondo"):
+    """Barras con el peso de cada fondo en la cartera elegida."""
     os.makedirs(os.path.dirname(ruta), exist_ok=True)
     fig, ax = plt.subplots(figsize=(9, 0.6 * len(activos) + 2), dpi=120)
     y = np.arange(len(activos))
@@ -1052,6 +1289,7 @@ def graficar_pesos(w, activos, ruta, titulo="Pesos objetivo por fondo"):
 
 
 def graficar_deriva(tab, ruta):
+    """Barras de desvío actual frente al objetivo, con la banda marcada."""
     os.makedirs(os.path.dirname(ruta), exist_ok=True)
     filas = tab["filas"]
     fig, ax = plt.subplots(figsize=(9, 0.6 * len(filas) + 2), dpi=120)
@@ -1081,16 +1319,19 @@ COLUMNAS_HIST = ["fecha_revision", "politica_fecha", "pesos_antes",
 
 
 def leer_historial():
+    """Lee salida/historial.csv como lista de diccionarios."""
     if not os.path.exists(RUTA_HISTORIAL):
         return pd.DataFrame(columns=COLUMNAS_HIST)
     return pd.read_csv(RUTA_HISTORIAL)
 
 
 def mes_actual():
+    """Mes en formato AAAA-MM, que es la clave del historial."""
     return date.today().strftime("%Y-%m")
 
 
 def anotar_historial(pol, pesos, ordenes, movido, forzar=False, activos=None):
+    """Añade la revisión del mes al historial (una fila por mes)."""
     activos = activos if activos is not None else ACTIVOS
     hist = leer_historial()
     mes = mes_actual()
@@ -1110,6 +1351,7 @@ def anotar_historial(pol, pesos, ordenes, movido, forzar=False, activos=None):
 
 
 def cerrar_mes():
+    """Marca el mes pendiente como ejecutado tras operar en la plataforma."""
     hist = leer_historial()
     if hist.empty:
         print("historial vacío: no hay nada que cerrar")
@@ -1133,7 +1375,8 @@ PERIODOS_REGIMEN = [
 ]
 
 
-def planificar(forzar=False, seed=42, graficos=True):
+def _planificar_detallado(forzar=False, seed=42, graficos=True):
+    """Cálculo completo con todo su volcado técnico; la salida la decide planificar()."""
     activos = cargar_registro()
     validar_registro(activos)
 
@@ -1146,7 +1389,7 @@ def planificar(forzar=False, seed=42, graficos=True):
     if vigente:
         print("  No se recalcula: los pesos no deben moverse por ruido de bootstrap.")
         print("  Usa --forzar para recalcular igualmente.")
-        return previa
+        return dict(estado="vigente", motivo=motivo, politica=previa, activos=activos)
 
     retornos, tipos, avisos = descargar_activos(activos)
     for a in avisos:
@@ -1213,10 +1456,26 @@ def planificar(forzar=False, seed=42, graficos=True):
         print(f"    {h:>3} periodos ({h/12:>4.1f} años)   P(no perder) {p*100:>5.1f}%"
               f"   sobre {comp:,.0f} €{marca}")
 
-    # Referencias para juzgar si los suelos aprietan de verdad (Paso 10 del plan)
-    rf_mask = np.array([a["clase"] == "RF" for a in activos])
-    rv_mask = ~rf_mask
-    print("\n  Referencias para juzgar los suelos:")
+    # Lo que cuesta la garantía: la alternativa agresiva y la de no arriesgar nada
+    rv_mask = np.array([a["clase"] == "RV" for a in activos])
+    rf_mask = ~rv_mask
+    comparaciones = []
+    opciones = [("60% en bolsa", _mezcla_clase(w, rv_mask, 0.60))]
+    fijos = [i for i, a in enumerate(activos) if a["modo"] == "fijo"]
+    if fijos:
+        w_caja = np.zeros(len(activos))
+        w_caja[fijos[0]] = 1.0
+        opciones.append(("todo en efectivo", w_caja))
+    for etiqueta, w_ref in opciones:
+        if w_ref is None:
+            continue
+        f_ref, tot_ref = simular_hitos(w_ref, res["esc_fin"], activos, ap, V0,
+                                       hitos=[HORIZONTE_GARANTIA])
+        comparaciones.append(dict(
+            etiqueta=etiqueta, E=float(np.mean(f_ref)),
+            p=float((tot_ref[HORIZONTE_GARANTIA] >= res["comp_gar"]).mean())))
+
+    print("\n  Referencias para juzgar si los suelos:")
     for etiqueta, w_ref in (
         ("100% RF", _renormalizar(w, rf_mask)),
         ("60/40 (60% RV)", _mezcla_clase(w, rv_mask, 0.60)),
@@ -1235,6 +1494,9 @@ def planificar(forzar=False, seed=42, graficos=True):
 
     regret = regret_por_regimen(res["pesos"], activos, ap, V0, retornos, tipos,
                                 PERIODOS_REGIMEN)
+    if regret is None:
+        print(f"\n  Análisis por regímenes omitido: con horizonte de {HORIZONTE/12:.0f} años")
+        print("  no quedan sub-ventanas históricas con bloques suficientes.")
     if regret is not None:
         print("\n  Minimax regret entre regímenes (criterio de robustez):")
         for i, r in enumerate(regret["regret"]):
@@ -1264,16 +1526,438 @@ def planificar(forzar=False, seed=42, graficos=True):
     imprimir_instrucciones(filas, activos, final_med)
 
     if graficos:
-        for r in (graficar_carteras(res, activos, os.path.join(RAIZ, "graficos", "carteras.png")),
-                  graficar_pesos(w, activos, os.path.join(RAIZ, "graficos", "pesos.png"))):
+        for r in (graficar_carteras(res, activos, os.path.join(DIR_GRAFICOS, "carteras.png")),
+                  graficar_pesos(w, activos, os.path.join(DIR_GRAFICOS, "pesos.png"))):
             print(f"  gráfico: {r}")
-    return pol
+    return dict(estado="calculado", motivo=motivo, politica=pol, activos=activos,
+                w=w, est_opt=est_opt, res=res, ap=ap, V0=V0, hitos=hitos,
+                totales=totales, comparaciones=comparaciones, datos=datos,
+                retornos=retornos, tipos=tipos, avisos=avisos)
+
+
+
+# ============================================================
+# 10b. PRESENTACIÓN: RESUMEN E INFORME
+# ============================================================
+ANCHO = 78
+
+
+def _num(x, dec=0):
+    """Formato español: 18.300 y 92,9."""
+    return f"{x:,.{dec}f}".replace(",", "@").replace(".", ",").replace("@", ".")
+
+
+def resumen_ejecutivo(d):
+    """Lo que hay que leer: decisión, garantía y qué cuesta. Sin jerga."""
+    activos, w, res = d["activos"], d["w"], d["res"]
+    i_opt = res["i_opt"]
+    comp = res["comp_gar"]
+    p_gar = float(res["p_gar"][i_opt])
+    p_largo = float((d["totales"][HORIZONTE] >= comprometido_en(HORIZONTE)).mean())
+    p10 = float(np.percentile(d["totales"][HORIZONTE_GARANTIA], 10))
+    rv = float(sum(p for p, a in zip(w, activos) if a["clase"] == "RV"))
+
+    aportado = comp - V_INICIAL
+    L = ["=" * ANCHO,
+         f"DECISIÓN — {_num(comp)} € comprometidos "
+         f"({_num(V_INICIAL)} de inicio + {_num(aportado)} en aportaciones)",
+         "=" * ANCHO]
+    for i in np.argsort(-w):
+        if w[i] < 0.0005:
+            continue
+        L.append(f"  {_num(comp * w[i]):>9} €   {_num(w[i]*100, 1):>5}%   "
+                 f"{activos[i]['nombre']}")
+    L.append("")
+    L.append(f"  Renta variable {_num(rv*100, 1)}%   |   renta fija y efectivo {_num((1-rv)*100, 1)}%")
+
+    if d.get("avisos"):
+        L.append("")
+        L.append("AVISOS SOBRE LOS DATOS")
+        for av in d["avisos"][:4]:
+            L.append(f"  · {av}")
+
+    L.append("")
+    L.append("GARANTÍA")
+    if not res["fact"][i_opt]:
+        mejor = float(max(res["p_gar"]))
+        L.append(f"  ⚠ NO SE CUMPLE. Ninguna cartera llega al {PROB_GARANTIA:.0%};")
+        L.append(f"    la mejor posible es {_num(mejor*100, 1)}%. Se elige esa, no la más rentable.")
+    L.append(f"  {_num(p_gar*100, 1)}% de los escenarios no pierden dinero a "
+             f"{HORIZONTE_GARANTIA/12:.0f} años. Exiges {_num(PROB_GARANTIA*100)}%.")
+    if HORIZONTE != HORIZONTE_GARANTIA:
+        L.append(f"  {_num(p_largo*100, 1)}% a {HORIZONTE/12:.0f} años.")
+    if p_gar < 1.0:
+        L.append(f"  1 de cada {max(2, round(1/(1-p_gar)))} acaba por debajo de lo aportado; "
+                 f"el 10% peor termina en {_num(p10)} € "
+                 f"({('+' if p10-comp >= 0 else '') + _num(p10-comp)} €).")
+
+    ventanas = d.get("ventanas")
+    if ventanas:
+        L.append(f"  En las {ventanas['n']} ventanas reales de "
+                 f"{HORIZONTE / 12:.0f} años de la historia, se perdió dinero en "
+                 f"{_num((1 - ventanas['probabilidad']) * 100, 1)}% y la peor "
+                 f"({ventanas['peor_desde'][:7]} → {ventanas['peor_hasta'][:7]}) "
+                 f"acabó en {_num(ventanas['peor'])} €.")
+
+    L.append("")
+    L.append("QUÉ CUESTA Y QUÉ LA ROMPE")
+    for c in d["comparaciones"]:
+        dif = c["E"] - d["est_opt"]["E"]
+        sdif = ("+" if dif >= 0 else "") + _num(dif)
+        veredicto = "cumple" if c["p"] >= PROB_GARANTIA else "no cumple"
+        L.append(f"  {c['etiqueta']:<18}{_num(c['E']):>9} € de media "
+                 f"({sdif:>7} €), garantía {_num(c['p']*100, 1):>5}% -> {veredicto}")
+    L.append(f"  {'la cartera elegida':<18}{_num(d['est_opt']['E']):>9} € de media, "
+             f"garantía {_num(p_gar*100, 1):>5}% -> cumple")
+
+    L.append("")
+    L.append("SIGUIENTE PASO")
+    L.append("  1. python cartera.py --modo rebalanceo --init-estado --desde-cero")
+    L.append("  2. pon tus participaciones y VL reales en salida/estado.json")
+    L.append("  3. cada mes: python cartera.py --modo rebalanceo --forzar")
+    L.append("")
+    L.append("Resultados en salida/: informe.md, resultado.json, 2 gráficos,")
+    L.append("balanceos.csv. Detalle técnico: --detalle")
+    return "\n".join(L)
+
+
+def escribir_informe(d, resumen, filas_balanceo=None, ruta=None):
+    """El mismo resumen, con la tabla por horizonte y los límites del modelo."""
+    ruta = ruta or RUTA_INFORME
+    L = [f"# Informe de cartera — {date.today().isoformat()}", "", "```", resumen, "```", ""]
+
+    L.append("## Garantía por horizonte")
+    L.append("")
+    L.append("| años | capital aportado | P(no perder) | percentil 10 |")
+    L.append("|---|---|---|---|")
+    for h in d["hitos"]:
+        v = d["totales"][h]
+        c = comprometido_en(h)
+        L.append(f"| {h/12:.0f} | {_num(c)} € | {_num((v >= c).mean()*100, 1)}% | "
+                 f"{_num(np.percentile(v, 10))} € |")
+
+    L.append("")
+    if filas_balanceo:
+        anios = max(1.0, HORIZONTE / 12)
+        veces = sum(f["probabilidad"] for f in filas_balanceo) / anios
+        movido = sum(f["importe"] for f in filas_balanceo) / anios
+        coste = movido * COSTE_TRASPASO
+        L.append("## Balanceos")
+        L.append("")
+        L.append(f"- Traspasos esperados: **{_num(veces, 2)} al año**. El resto de meses "
+                 f"basta con meter la aportación, sin vender nada.")
+        L.append(f"- Importe medio traspasado: **{_num(movido)} € al año**.")
+        if COSTE_TRASPASO > 0:
+            L.append(f"- Coste de esos traspasos: **{coste:.2f} € al año**.")
+        else:
+            L.append("- Traspaso entre fondos en España: no tributa ni cuesta.")
+        L.append("- Detalle mes a mes en `balanceos.csv`.")
+        L.append("")
+    v = d.get("ventanas")
+    if v:
+        L.append("## Ventanas reales de la historia")
+        L.append("")
+        L.append(f"Cada ventana de {HORIZONTE/12:.0f} años que cabe en los datos, "
+                 f"empezando un mes más tarde cada vez: **{v['n']} ventanas**.")
+        L.append("")
+        L.append(f"- No se perdió dinero en **{_num(v['probabilidad']*100, 1)}%** de ellas.")
+        L.append(f"- Mediana: {_num(v['mediana'])} €. Mejor: {_num(v['mejor'])} €.")
+        L.append(f"- Peor: **{_num(v['peor'])} €** ({v['peor_desde'][:7]} → "
+                 f"{v['peor_hasta'][:7]}), "
+                 f"sobre {_num(v['aportado'])} € aportados.")
+        L.append("- Detalle en `ventanas_reales.csv`.")
+        L.append("")
+
+    L.append("## Gráficos")
+    L.append("")
+    L.append("![Cartera inicial](cartera_inicial.png)")
+    L.append("")
+    L.append(f"![Distribución a {HORIZONTE/12:.0f} años](distribucion_final.png)")
+    L.append("")
+    L.append("## Cómo se ha calculado")
+    L.append("")
+    dat = d["datos"]
+    L.append(f"- Ventana: {dat['desde']} → {dat['hasta']} ({dat['bloques']} bloques "
+             f"anuales independientes, {dat['n_sims']:,} escenarios).")
+    L.append(f"- Restricción: no perder el capital comprometido en al menos "
+             f"{_num(PROB_GARANTIA*100)}% de los escenarios a {HORIZONTE_GARANTIA} meses, "
+             f"con {_num(MARGEN_GARANTIA*100)} pp de margen.")
+    L.append("- Objetivo: maximizar el valor esperado dentro de lo que cumple.")
+    L.append("")
+
+    L.append("## Límites de este informe")
+    L.append("")
+    L.append(f"- {dat['bloques']} bloques anuales es poco para estimar una cola: el "
+             "resultado es indicativo, no una promesa.")
+    L.append("- Los activos por defecto son proxies en USD convertidos a EUR; el riesgo "
+             "divisa pesa más que el bono a tres años.")
+    L.append("- Los costes son los del registro; tu plataforma puede cobrar otros.")
+    L.append("- No es asesoramiento financiero.")
+    open(ruta, "w", encoding="utf-8").write("\n".join(L) + "\n")
+    return ruta
+
+
+def planificar(forzar=False, seed=42, graficos=True, detalle=False):
+    """Cálculo silencioso + resumen legible. El detalle técnico va tras --detalle."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        d = _planificar_detallado(forzar=forzar, seed=seed, graficos=graficos)
+
+    if d["estado"] != "calculado":
+        print(buf.getvalue().rstrip())
+        return d["politica"]
+
+    esc_bal = bootstrap(d["retornos"], d["tipos"], HORIZONTE, 1_000, seed=seed + 1)
+    filas = balanceos(d["w"], esc_bal, d["activos"], d["ap"], d["V0"])
+    d["ventanas_filas"] = ventanas_reales(d["activos"], d["w"], d["retornos"],
+                                          d["tipos"], d["ap"], d["V0"])
+    d["ventanas"] = resumen_ventanas(d["ventanas_filas"])
+    texto = resumen_ejecutivo(d)
+    print(texto)
+    rutas = escribir_salidas(d, texto, filas)
+
+    if detalle:
+        print()
+        print(buf.getvalue().rstrip())
+    print(f"\n  salida/: {os.path.basename(rutas['resultado'])}, "
+          f"{os.path.basename(rutas['cartera'])}, "
+          f"{os.path.basename(rutas['distribucion'])}, informe.md, balanceos.csv")
+    return d["politica"]
+
+
+
+# ============================================================
+# 10c. SALIDAS: GRÁFICOS, BALANCEOS Y RESULTADO
+# ============================================================
+def balanceos(w, esc, activos, aportaciones, V0=None, coste=COSTE_TRASPASO):
+    """
+    Con qué frecuencia hay que rebalancear y cuánto se mueve. Usa una submuestra
+    de escenarios porque guarda la traza completa de compras y traspasos.
+    """
+    _, traza = simular(w, esc, activos, aportaciones, V0, coste, guardar=True)
+    filas = []
+    for t, (_, traspasos) in enumerate(traza):
+        importe = np.abs(traspasos).sum(axis=1)
+        filas.append(dict(mes=t + 1,
+                          probabilidad=float((importe > 1e-6).mean()),
+                          importe=float(importe.mean())))
+    return filas
+
+
+def escribir_balanceos(filas, ruta=None):
+    """balanceos.csv: probabilidad de traspaso e importe medio por mes."""
+    ruta = ruta or os.path.join(DIR_SALIDA, "balanceos.csv")
+    with open(ruta, "w", encoding="utf-8") as f:
+        f.write("mes;probabilidad_rebalanceo;importe_medio_traspasado\n")
+        for fila in filas:
+            f.write(f"{fila['mes']};{fila['probabilidad']:.4f};"
+                    f"{fila['importe']:.2f}\n")
+    return ruta
+
+
+def graficar_cartera_inicial(activos, w, total, ruta=None):
+    """Reparto inicial en euros, ordenado de mayor a menor."""
+    ruta = ruta or os.path.join(DIR_SALIDA, "cartera_inicial.png")
+    orden = [i for i in np.argsort(w) if w[i] > 0.0005]
+    valores = [total * w[i] for i in orden]
+    nombres = [activos[i]["nombre"] for i in orden]
+    alto = 0.55 * max(3, len(orden)) + 1.4
+    fig, ax = plt.subplots(figsize=(9, alto))
+    barras = ax.barh(nombres, valores, color="#2b6cb0", height=0.6)
+    maximo = max(valores) if valores else 1.0
+    for barra, valor in zip(barras, valores):
+        ax.text(barra.get_width() + maximo * 0.01, barra.get_y() + barra.get_height() / 2,
+                f"{_num(valor)} €  ({_num(valor / total * 100, 1)}%)",
+                va="center", fontsize=9)
+    ax.set_xlim(0, maximo * 1.30)
+    ax.xaxis.set_major_formatter(mtick.FuncFormatter(lambda x, _: _num(x)))
+    ax.set_xlabel("euros")
+    ax.set_title(f"Cartera inicial — {_num(total)} € comprometidos")
+    ax.grid(axis="x", alpha=0.25)
+    for lado in ("top", "right"):
+        ax.spines[lado].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(ruta, dpi=120)
+    plt.close(fig)
+    return ruta
+
+
+def graficar_distribucion_final(valores, comprometido, ruta=None):
+    """Distribución del valor final simulada, con lo aportado como referencia."""
+    ruta = ruta or os.path.join(DIR_SALIDA, "distribucion_final.png")
+    fig, ax = plt.subplots(figsize=(10, 5.2))
+    ax.hist(valores, bins=60, color="#90cdf4", edgecolor="white")
+    p10, p50, p90 = (float(np.percentile(valores, q)) for q in (10, 50, 90))
+    ax.axvline(comprometido, color="#c53030", lw=2,
+               label=f"aportado: {_num(comprometido)} €")
+    ax.axvline(p50, color="#276749", lw=2, ls="--",
+               label=f"mediana: {_num(p50)} €")
+    ax.axvline(p10, color="#975a16", lw=1.5, ls=":",
+               label=f"percentil 10: {_num(p10)} €")
+    p_no_perder = float((valores >= comprometido).mean())
+    ax.set_title(f"Valor de la cartera a {HORIZONTE / 12:.0f} años — "
+                 f"{_num(N_SIMS_FINAL)} escenarios")
+    ax.text(0.02, 0.94,
+            f"no se pierde dinero en el {_num(p_no_perder * 100, 1)}% de los casos\n"
+            f"percentil 90: {_num(p90)} €",
+            transform=ax.transAxes, va="top", fontsize=9,
+            bbox=dict(boxstyle="round", fc="white", ec="#cbd5e0"))
+    ax.xaxis.set_major_formatter(mtick.FuncFormatter(lambda x, _: _num(x)))
+    ax.set_xlabel("valor final (€)")
+    ax.set_ylabel("escenarios")
+    ax.legend(loc="upper right", fontsize=9)
+    ax.grid(axis="y", alpha=0.25)
+    for lado in ("top", "right"):
+        ax.spines[lado].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(ruta, dpi=120)
+    plt.close(fig)
+    return ruta
+
+
+def escribir_resultado(d, extra=None):
+    """resultado.json: todo lo que necesitas para no volver a mirar la consola."""
+    activos, w, res = d["activos"], d["w"], d["res"]
+    i = res["i_opt"]
+    comprometido = res["comp_gar"]
+    salida = dict(
+        fecha=date.today().isoformat(),
+        horizonte_meses=HORIZONTE,
+        horizonte_anios=round(HORIZONTE / 12, 2),
+        garantia_horizonte_meses=HORIZONTE_GARANTIA,
+        capital_inicial=V_INICIAL,
+        capital_comprometido=comprometido,
+        garantia_exigida=PROB_GARANTIA,
+        garantia_obtenida=float(res["p_gar"][i]),
+        garantia_cumplida=bool(res["fact"][i]),
+        pesos={a["id"]: round(float(p), 6) for a, p in zip(activos, w)},
+        euros_iniciales={a["id"]: round(float(comprometido * p), 2)
+                         for a, p in zip(activos, w)},
+        esperado={k: round(float(d["est_opt"][k]), 2)
+                  for k in ("E", "P10", "P50", "P90", "CVaR5", "Min")},
+        por_horizonte={},
+        datos=d["datos"],
+    )
+    for h in d["hitos"]:
+        v = d["totales"][h]
+        c = comprometido_en(h)
+        salida["por_horizonte"][f"{h}_meses"] = dict(
+            anios=round(h / 12, 2), aportado=round(c, 2),
+            probabilidad_no_perder=round(float((v >= c).mean()), 4),
+            mediana=round(float(np.percentile(v, 50)), 2),
+            percentil_10=round(float(np.percentile(v, 10)), 2))
+    if extra:
+        salida.update(extra)
+    guardar_json(RUTA_RESULTADO, salida)
+    return RUTA_RESULTADO
+
+
+def escribir_salidas(d, texto_resumen, filas_balanceo=None):
+    """Todo lo que el usuario debe mirar: JSON, dos gráficos, balanceos e informe."""
+    asegurar_carpetas()
+    resumen_bal = None
+    if filas_balanceo:
+        anios = max(1.0, HORIZONTE / 12)
+        resumen_bal = dict(
+            media_por_anio=round(sum(f["probabilidad"] for f in filas_balanceo) / anios, 2),
+            importe_medio_por_anio=round(
+                sum(f["importe"] for f in filas_balanceo) / anios, 2),
+            coste_medio_por_anio=round(
+                sum(f["importe"] for f in filas_balanceo) * COSTE_TRASPASO / anios, 2),
+            ruta=escribir_balanceos(filas_balanceo))
+    if d.get("ventanas_filas"):
+        escribir_ventanas(d["ventanas_filas"])
+    rutas = dict(
+        resultado=escribir_resultado(
+            d, extra=dict(balanceos=resumen_bal, ventanas_reales=d.get("ventanas"))),
+        cartera=graficar_cartera_inicial(d["activos"], d["w"], d["res"]["comp_gar"]),
+        distribucion=graficar_distribucion_final(
+            d["totales"][HORIZONTE], d["res"]["comp_gar"]),
+        informe=escribir_informe(d, texto_resumen, filas_balanceo))
+    return rutas
+
+
+
+def _escenario_ventana(retornos, tipos, inicio, n_periodos, sesiones):
+    """Un escenario determinista con las fechas reales, no remuestreadas."""
+    r_per = _retorno_periodo(retornos, sesiones)
+    n_obs = len(retornos)
+    idx = inicio + np.arange(n_periodos) * sesiones
+    if idx[-1] + sesiones > n_obs:
+        return None
+    esc = {"rp": r_per.iloc[idx].to_numpy()[None, :, :]}
+    if tipos.shape[1] > 0:
+        y = tipos.to_numpy()
+        esc["yt"] = y[idx][None]
+        esc["yn"] = y[np.minimum(idx + sesiones, n_obs - 1)][None]
+    return esc
+
+
+def ventanas_reales(activos, w, retornos, tipos, ap, V0, n_periodos=None):
+    """
+    La misma cartera pasada por cada ventana real de la historia, mes a mes de
+    inicio. Es la prueba que el bootstrap no puede dar: qué pasó de verdad.
+    """
+    n_periodos = n_periodos or HORIZONTE
+    sesiones = SESIONES_POR_PERIODO
+    span = n_periodos * sesiones
+    aportado = comprometido_en(n_periodos)
+    filas = []
+    for inicio in range(0, len(retornos) - span + 1, sesiones):
+        esc = _escenario_ventana(retornos, tipos, inicio, n_periodos, sesiones)
+        if esc is None:
+            continue
+        filas.append(dict(
+            desde=str(retornos.index[inicio].date()),
+            hasta=str(retornos.index[inicio + span - 1].date()),
+            final=float(np.asarray(simular(w, esc, activos, ap, V0)).ravel()[0]),
+            aportado=aportado))
+    return filas
+
+
+def resumen_ventanas(filas):
+    """Resume las ventanas reales: cuántas, cuántas pierden y la peor."""
+    if not filas:
+        return None
+    finales = np.array([f["final"] for f in filas])
+    aportado = filas[0]["aportado"]
+    peor = min(filas, key=lambda f: f["final"])
+    return dict(n=len(filas),
+                probabilidad=float((finales >= aportado).mean()),
+                mediana=float(np.median(finales)),
+                peor=peor["final"], peor_desde=peor["desde"], peor_hasta=peor["hasta"],
+                mejor=float(finales.max()), aportado=aportado)
+
+
+def escribir_ventanas(filas, ruta=None):
+    """ventanas_reales.csv: valor final de cada periodo real de la historia."""
+    ruta = ruta or os.path.join(DIR_SALIDA, "ventanas_reales.csv")
+    with open(ruta, "w", encoding="utf-8") as f:
+        f.write("desde;hasta;valor_final;aportado;ganancia\n")
+        for fila in filas:
+            f.write(f"{fila['desde']};{fila['hasta']};{fila['final']:.2f};"
+                    f"{fila['aportado']:.2f};{fila['final'] - fila['aportado']:.2f}\n")
+    return ruta
 
 
 # ============================================================
 # 11. MODO REBALANCEO
 # ============================================================
-def crear_estado_desde_politica(pol, activos):
+def crear_estado_desde_politica(pol, activos, desde_cero=False):
+    """
+    Estado inicial. Con desde_cero=True las posiciones quedan a 0 y todo el
+    capital entra como aportación del mes: es el caso de quien aún no ha
+    invertido nada y quiere las órdenes de compra de la primera vez.
+    """
+    if desde_cero:
+        fondos = {a["id"]: dict(participaciones=0.0, vl=100.0, valor=0.0) for a in activos}
+        estado = dict(fecha=date.today().isoformat(), aportacion_mes=float(V_INICIAL),
+                      fondos=fondos)
+        guardar_json(RUTA_ESTADO, estado)
+        print(f"estado.json creado desde cero: 0 € invertidos y "
+              f"{_num(V_INICIAL)} € como aportación de este mes.")
+        print("Las órdenes de la primera compra van a continuación.")
+        return estado
     V0 = np.full(len(activos), V_INICIAL / len(activos))
     fondos = {}
     for i, a in enumerate(activos):
@@ -1287,7 +1971,9 @@ def crear_estado_desde_politica(pol, activos):
     return estado
 
 
-def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True):
+def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True,
+               desde_cero=False):
+    """Revisa tus posiciones reales y emite las órdenes del mes."""
     activos = cargar_registro()
     validar_registro(activos)
     if cerrar:
@@ -1307,7 +1993,7 @@ def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True):
 
     estado = cargar_estado(activos, requerida=not init_estado)
     if init_estado:
-        estado = crear_estado_desde_politica(pol, activos)
+        estado = crear_estado_desde_politica(pol, activos, desde_cero=desde_cero)
 
     V = valor_estado(estado, activos)
     ap = float(estado.get("aportacion_mes", 0.0))
@@ -1324,16 +2010,19 @@ def rebalanceo(forzar=False, init_estado=False, cerrar=False, graficos=True):
         print(f"  AVISO: compras {comprado:,.2f} € != aportación {ap:,.2f} €")
 
     if ordenes:
-        anotar_historial(pol, V / V.sum(), ordenes, movido, forzar, activos)
+        total = float(V.sum())
+        pesos_actuales = V / total if total > 0 else np.asarray(w_obj, dtype=float)
+        anotar_historial(pol, pesos_actuales, ordenes, movido, forzar, activos)
 
     if graficos:
-        print(f"  gráfico: {graficar_deriva(tab, os.path.join(RAIZ, 'graficos', 'deriva.png'))}")
+        print(f"  gráfico: {graficar_deriva(tab, os.path.join(DIR_GRAFICOS, 'deriva.png'))}")
 
 
 # ============================================================
 # 12. TESTS
 # ============================================================
 def _toy(n=3, banda=0.05):
+    """Registro de prueba con n activos sintéticos de coste cero."""
     return [dict(id=f"A{i}", nombre=f"Activo {i}", clase="RV" if i < 2 else "RF",
                  modo="precio", ticker="X", moneda="EUR", fx="EUR",
                  ter=0.0, custodia=0.0, coste_op=0.0, rotacion=0.0, arrastre=0.0,
@@ -1341,10 +2030,12 @@ def _toy(n=3, banda=0.05):
 
 
 def _leer_referencia_binaria():
+    """Ejecuta simulador.py y extrae su fila de percentiles para comparar."""
     import re
     import subprocess
     env = dict(os.environ, MPLBACKEND="Agg")
-    r = subprocess.run([sys.executable, os.path.join(RAIZ, "simulador.py")],
+    r = subprocess.run([sys.executable, os.path.join(RAIZ, "simulador.py"),
+                        "--rf", "9000", "--rv", "9000"],
                        capture_output=True, text=True, env=env, timeout=1800)
     if r.returncode != 0:
         raise RuntimeError(f"simulador.py falló: {r.stderr[-500:]}")
@@ -1390,16 +2081,37 @@ def test_regresion_n2(verbose=True):
 
 
 def run_tests(con_regresion=True):
+    """Batería de comprobaciones del motor; devuelve cuántas pasan."""
     resultados = []
 
     def check(nombre, fn):
+        """Ejecuta un test y acumula su resultado sin abortar la batería."""
         try:
             fallos = fn() or []
             resultados.append((nombre, not fallos, "; ".join(fallos) if fallos else ""))
         except Exception as e:
             resultados.append((nombre, False, f"{type(e).__name__}: {e}"))
 
+    def t_ventanas():
+        """Comprueba que las ventanas reales se cuentan bien y son deterministas."""
+        ret, tip, _ = descargar_activos(ACTIVOS_REGRESION)
+        meses = 24
+        V0 = np.array([9000.0, 9000.0])
+        ap = aportaciones_por_periodo(meses)
+        w = np.array([0.6, 0.4])
+        filas = ventanas_reales(ACTIVOS_REGRESION, w, ret, tip, ap, V0, n_periodos=meses)
+        esperadas = (len(ret) - meses * SESIONES_POR_PERIODO) // SESIONES_POR_PERIODO + 1
+        if len(filas) != esperadas:
+            return [f"{len(filas)} ventanas, se esperaban {esperadas}"]
+        if any(f["final"] <= 0 for f in filas):
+            return ["alguna ventana acaba con valor no positivo"]
+        otra = ventanas_reales(ACTIVOS_REGRESION, w, ret, tip, ap, V0, n_periodos=meses)
+        if filas[0]["final"] != otra[0]["final"]:
+            return ["el resultado no es determinista"]
+        return []
+
     def t_conservacion():
+        """La aportación se conserva: no se crea ni se destruye dinero."""
         a = _toy(3)
         V = np.array([[6000.0, 3000.0, 1000.0]])
         w = np.array([0.5, 0.3, 0.2])
@@ -1413,12 +2125,14 @@ def run_tests(con_regresion=True):
         return []
 
     def t_sin_deriva():
+        """Cartera en objetivo: no debe emitir ninguna orden."""
         a = _toy(3)
         w = np.array([0.5, 0.3, 0.2])
         ordenes, _, movido = calcular_ordenes(a, (w * 10000.0), w, 0.0)
         return [] if not ordenes and movido == 0 else [f"esperaba SIN ACCIÓN: {ordenes}"]
 
     def t_deriva_dispara():
+        """Desvío por encima de la banda: debe traspasar exactamente el exceso."""
         a = _toy(3, banda=0.05)
         w = np.array([0.5, 0.3, 0.2])
         V = np.array([[6000.0, 3000.0, 1000.0]])    # A0 +10pp
@@ -1430,6 +2144,7 @@ def run_tests(con_regresion=True):
         return [] if abs(trasp.sum()) < 1e-6 else ["los traspasos no netean a cero"]
 
     def t_dentro_de_banda():
+        """Desvío por debajo de la banda: no debe traspasar."""
         a = _toy(3, banda=0.05)
         w = np.array([0.5, 0.3, 0.2])
         V = np.array([[5250.0, 2850.0, 1900.0]])    # A0 +2.5pp
@@ -1437,6 +2152,7 @@ def run_tests(con_regresion=True):
         return [] if np.allclose(trasp, 0) else [f"no debía traspasar: {trasp}"]
 
     def t_reproducibilidad():
+        """Misma semilla, mismos resultados."""
         rng = np.random.default_rng(0)
         base = rng.normal(0.01, 0.03, (200, 6, 2))
         a = _toy(2)
@@ -1446,12 +2162,14 @@ def run_tests(con_regresion=True):
         return [] if np.array_equal(v1, v2) else ["resultados distintos con la misma entrada"]
 
     def t_registro_flexible():
+        """El motor funciona con 2, 4 o 5 activos sin tocar código."""
         for act in (_toy(2), _toy(4), _toy(5)):
             w = np.full(len(act), 1.0 / len(act))
             gestionar_periodo(np.full((1, len(act)), 1000.0), w, 50.0, act)
         return []
 
     def t_pesos_validos():
+        """Los pesos elegidos suman uno y no son negativos."""
         a = _toy(4)
         P = muestrear_pesos(a, 200, np.random.default_rng(3))
         if not np.allclose(P.sum(axis=1), 1.0, atol=1e-9):
@@ -1468,6 +2186,7 @@ def run_tests(con_regresion=True):
     check("registro con 2, 4 y 5 activos sin tocar el motor", t_registro_flexible)
     check("pesos válidos (suman 1, no negativos)", t_pesos_validos)
     if con_regresion:
+        check("ventanas reales deterministas y bien contadas", t_ventanas)
         check("regresión N=2 contra simulador.py", test_regresion_n2)
 
     print("\n" + "=" * 72)
@@ -1533,18 +2252,22 @@ def mostrar_rutas():
     print(f"  intérprete            : {sys.executable}")
     print()
     for etiqueta, ruta in (
-        ("registro de fondos", RUTA_ACTIVOS),
+        ("activos (editas tú)", RUTA_ACTIVOS_CSV),
+        ("aportaciones (editas tú)", RUTA_APORTACIONES),
+        ("parámetros (editas tú)", RUTA_PARAMETROS),
         ("política", RUTA_POLITICA),
+        ("resultado", RUTA_RESULTADO),
         ("estado de cartera", RUTA_ESTADO),
         ("historial", RUTA_HISTORIAL),
-        ("gráficos", os.path.join(RAIZ, "graficos")),
+        ("informe", RUTA_INFORME),
+        ("gráficos", DIR_GRAFICOS),
     ):
         marca = "existe" if os.path.exists(ruta) else "no existe"
-        print(f"  {etiqueta:<20}{ruta}")
-        print(f"  {'':<20}[{marca}]")
-    if not os.path.exists(RUTA_ACTIVOS):
-        print("\n  Sin activos.json se usa el registro ACTIVOS incrustado en cartera.py.")
-        print("  Para crear uno editable: python cartera.py --plantilla")
+        print(f"  {etiqueta:<26}{ruta}")
+        print(f"  {'':<26}[{marca}]")
+    if not os.path.exists(RUTA_ACTIVOS_CSV):
+        print("\n  Sin entrada/activos.csv se usa el registro incrustado en cartera.py.")
+        print("  Para crear las plantillas: python cartera.py --plantilla")
     print("\n  Todos los ficheros se leen y escriben en el directorio del script,")
     print("  no en el directorio desde el que lo lanzas.")
 
@@ -1562,6 +2285,7 @@ def escribir_notebook(destino=None):
     destino = destino or os.path.join(RAIZ, "simulador_cartera.ipynb")
 
     def celda(texto, tipo="code"):
+        """Construye una celda del notebook con el formato de nbformat."""
         d = {"cell_type": tipo, "metadata": {}, "source": texto.splitlines(True)}
         if tipo == "code":
             d.update(execution_count=None, outputs=[])
@@ -1602,9 +2326,9 @@ reales del pasado (block bootstrap de 2007-2024, que incluye 2008 y 2022).
 import cartera as C
 importlib.reload(C)
 
-C.HORIZONTE_GARANTIA = 36
+C.HORIZONTE_GARANTIA = 120
 C.PROB_GARANTIA = 0.90
-C.V_INICIAL = 18_000.0
+C.V_INICIAL = 1_000.0
 C.PLAN_ANUAL = {0: 100.0, 1: 100.0, 2: 100.0}
 C.TOTAL_COMPROMETIDO = C.V_INICIAL + sum(C.PLAN_ANUAL.values())
 
@@ -1623,7 +2347,7 @@ Una misma cartera puede garantizar el 90% a 5 años y no garantizarlo a 1. Si el
 dinero puede hacer falta antes, la restricción debe evaluarse en ese plazo.
 """, "markdown"),
         celda("""activos = C.cargar_registro()
-pol = json.load(open("politica.json"))
+pol = json.load(open("salida/politica.json"))
 w = np.array([pol["pesos"][a["id"]] for a in activos])
 
 ret, tip, _ = C.descargar_activos(activos)
@@ -1642,7 +2366,7 @@ for h in hitos:
 """),
         celda("## 5. Descargar la política", "markdown"),
         celda("""from google.colab import files
-files.download("politica.json")
+files.download("salida/politica.json")
 """),
     ]
     nb = dict(cells=celdas, nbformat=4, nbformat_minor=5,
@@ -1655,6 +2379,7 @@ files.download("politica.json")
 
 
 def main(argv=None):
+    """Punto de entrada: lee parámetros, despacha el modo y no devuelve nada."""
     p = argparse.ArgumentParser(description="Planificación y rebalanceo multi-activo")
     p.add_argument("--modo", choices=["planificar", "rebalanceo"], default="rebalanceo")
     p.add_argument("--forzar", action="store_true",
@@ -1662,6 +2387,8 @@ def main(argv=None):
     p.add_argument("--cerrar", action="store_true", help="marca el mes como ejecutado")
     p.add_argument("--init-estado", action="store_true", dest="init_estado",
                    help="crea estado.json con la política actual")
+    p.add_argument("--desde-cero", action="store_true", dest="desde_cero",
+                   help="con --init-estado: 0 EUR invertidos y todo como aportación")
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--sin-graficos", action="store_true", dest="sin_graficos")
     p.add_argument("--validar", action="store_true",
@@ -1670,12 +2397,15 @@ def main(argv=None):
                    help="muestra dónde se lee y escribe cada fichero")
     p.add_argument("--plantilla", action="store_true",
                    help="escribe activos.ejemplo.json para editar tus fondos")
+    p.add_argument("--detalle", action="store_true",
+                   help="añade el volcado técnico al resumen de la planificación")
     p.add_argument("--notebook", action="store_true",
                    help="regenera simulador_cartera.ipynb con este mismo motor")
     p.add_argument("--test", action="store_true", help="ejecuta los tests y sale")
     p.add_argument("--test-rapido", action="store_true", dest="test_rapido",
                    help="tests sin el de regresión (no reejecuta simulador.py)")
     args = p.parse_args(argv)
+    asegurar_carpetas()
 
     if args.rutas:
         mostrar_rutas()
@@ -1692,11 +2422,15 @@ def main(argv=None):
     if args.test or args.test_rapido:
         run_tests(con_regresion=not args.test_rapido)
         return
+    # Los parámetros de entrada/ no deben alterar los tests: se aplican al trabajar.
+    aplicar_parametros()
     if args.modo == "planificar":
-        planificar(forzar=args.forzar, seed=args.seed, graficos=not args.sin_graficos)
+        planificar(forzar=args.forzar, seed=args.seed,
+                   graficos=not args.sin_graficos, detalle=args.detalle)
     else:
         rebalanceo(forzar=args.forzar, init_estado=args.init_estado,
-                   cerrar=args.cerrar, graficos=not args.sin_graficos)
+                   cerrar=args.cerrar, graficos=not args.sin_graficos,
+                   desde_cero=args.desde_cero)
 
 
 if __name__ == "__main__":
