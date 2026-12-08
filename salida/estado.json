@@ -1,0 +1,21 @@
+{
+  "fecha": "2026-11-29",
+  "aportacion_mes": 1000.0,
+  "fondos": {
+    "RV_MUNDO": {
+      "participaciones": 0.0,
+      "vl": 100.0,
+      "valor": 0.0
+    },
+    "RF_IG": {
+      "participaciones": 0.0,
+      "vl": 100.0,
+      "valor": 0.0
+    },
+    "RF_EFECTIVO": {
+      "participaciones": 0.0,
+      "vl": 100.0,
+      "valor": 0.0
+    }
+  }
+}
