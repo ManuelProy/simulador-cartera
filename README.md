@@ -26,6 +26,13 @@ pip install -r requirements.txt
 Si falta alguna librería, el programa lo dice con el comando exacto en vez de
 fallar a mitad de la descarga.
 
+## Cálculo automático en GitHub
+
+`.github/workflows/proyeccion.yml` ejecuta el plan el día 1 de cada mes, al
+cambiar algo en `entrada/` o a mano desde la pestaña Actions. Deja el informe,
+los gráficos y la tabla de deciles en `salida/` y los sube como artefacto
+descargable de la ejecución.
+
 ## Uso
 
 ```bash
@@ -59,6 +66,7 @@ simulador-cartera/
     ├── cartera_inicial.png     reparto inicial en euros
     ├── distribucion_final.png  valor final simulado
     ├── deciles.png        valor final por deciles, del peor al mejor
+    ├── proyeccion.png     abanico P10-P90 mes a mes
     ├── balanceos.csv     probabilidad de traspaso mes a mes
     ├── ventanas_reales.csv  la cartera pasada por cada periodo real
     ├── politica.json     la política que ejecuta el rebalanceo

@@ -1776,6 +1776,21 @@ def escribir_informe(d, resumen, filas_balanceo=None, ruta=None):
         L.append("![Deciles](deciles.png)")
         L.append("")
 
+    if d.get("proyeccion"):
+        pry = d["proyeccion"]
+        L.append("## Proyección mes a mes")
+        L.append("")
+        L.append(f"| año | aportado | P10 | mediana | P90 |")
+        L.append("|---|---|---|---|---|")
+        for anio in range(0, HORIZONTE // 12 + 1):
+            k = min(anio * 12, len(pry["meses"]) - 1)
+            L.append(f"| {anio} | {_num(pry['aportado'][k])} € | "
+                     f"{_num(pry['p10'][k])} € | {_num(pry['p50'][k])} € | "
+                     f"{_num(pry['p90'][k])} € |")
+        L.append("")
+        L.append("![Proyección](proyeccion.png)")
+        L.append("")
+
     L.append("## Gráficos")
     L.append("")
     L.append("![Cartera inicial](cartera_inicial.png)")
@@ -1828,6 +1843,13 @@ def planificar(forzar=False, seed=42, graficos=True, detalle=False):
     d["ventanas_filas"] = ventanas_reales(d["activos"], d["w"], d["retornos"],
                                           d["tipos"], d["ap"], d["V0"])
     d["ventanas"] = resumen_ventanas(d["ventanas_filas"])
+    res = d["res"]
+    # los hitos se anotan al cerrar cada periodo; el mes 0 es el capital inicial
+    _, tot = simular_hitos(d["w"], res["esc_fin"], d["activos"], d["ap"], d["V0"],
+                           hitos=list(range(1, HORIZONTE + 1)))
+    H = np.column_stack([np.full(len(tot[1]), float(V_INICIAL))]
+                        + [tot[k] for k in range(1, HORIZONTE + 1)])
+    d["proyeccion"] = resumen_proyeccion(H, d["ap"], V_INICIAL)
     d["deciles"] = tabla_deciles(d["totales"][HORIZONTE], d["res"]["comp_gar"])
     for f in d["deciles"]:
         f["decile_final"] = f["decil"] == len(d["deciles"])
@@ -1992,6 +2014,7 @@ def escribir_salidas(d, texto_resumen, filas_balanceo=None):
                           deciles=[{k: v for k, v in f.items() if k != "decile_final"}
                                    for f in d["deciles"]])),
         deciles=graficar_deciles(d["deciles"], d["res"]["comp_gar"]),
+        proyeccion=graficar_proyeccion(d["proyeccion"]),
         cartera=graficar_cartera_inicial(d["activos"], d["w"], d["res"]["comp_gar"]),
         distribucion=graficar_distribucion_final(
             d["totales"][HORIZONTE], d["res"]["comp_gar"]),
@@ -2128,6 +2151,49 @@ def graficar_deciles(filas, comp, ruta=None):
                  f"{_num(comp)} € aportados")
     ax.legend(loc="upper left", fontsize=9)
     ax.grid(axis="y", alpha=0.25)
+    for lado in ("top", "right"):
+        ax.spines[lado].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(ruta, dpi=120)
+    plt.close(fig)
+    return ruta
+
+
+
+def resumen_proyeccion(H, ap, V0):
+    """
+    Percentiles del valor de la cartera mes a mes, más lo aportado hasta esa
+    fecha. H tiene una fila por escenario y una columna por periodo.
+    """
+    H = np.asarray(H, dtype=float)
+    aportado = V0 + np.concatenate([[0.0], np.cumsum(ap)])[:H.shape[1]]
+    return dict(meses=np.arange(H.shape[1]),
+                p10=np.percentile(H, 10, axis=0),
+                p25=np.percentile(H, 25, axis=0),
+                p50=np.percentile(H, 50, axis=0),
+                p75=np.percentile(H, 75, axis=0),
+                p90=np.percentile(H, 90, axis=0),
+                aportado=aportado[:H.shape[1]])
+
+
+def graficar_proyeccion(pry, ruta=None):
+    """Abanico de percentiles mes a mes frente a lo aportado."""
+    ruta = ruta or os.path.join(DIR_SALIDA, "proyeccion.png")
+    anios = pry["meses"] / 12.0
+    fig, ax = plt.subplots(figsize=(10, 5.4))
+    ax.fill_between(anios, pry["p10"], pry["p90"], color="#2f855a", alpha=0.15,
+                    label="P10 – P90")
+    ax.fill_between(anios, pry["p25"], pry["p75"], color="#2f855a", alpha=0.3,
+                    label="P25 – P75")
+    ax.plot(anios, pry["p50"], color="#276749", lw=2, label="mediana")
+    ax.plot(anios, pry["aportado"], color="#1a202c", lw=1.5, ls="--",
+            label="aportado")
+    ax.set_xlabel("años")
+    ax.set_ylabel("valor de la cartera (€)")
+    ax.yaxis.set_major_formatter(mtick.FuncFormatter(lambda x, _: _num(x)))
+    ax.set_title("Proyección mes a mes de la cartera")
+    ax.legend(loc="upper left", fontsize=9)
+    ax.grid(alpha=0.25)
     for lado in ("top", "right"):
         ax.spines[lado].set_visible(False)
     fig.tight_layout()
