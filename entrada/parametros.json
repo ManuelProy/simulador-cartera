@@ -10,7 +10,7 @@
   "suelo_cola_frac": 0.6,
   "semilla": 42,
   "pesos_fijos": {
-    "RV_MUNDO": 0.7,
-    "RF_IG": 0.3
+    "RV_MUNDO": 0.75,
+    "RF_IG": 0.25
   }
 }

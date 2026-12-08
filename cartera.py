@@ -1667,6 +1667,25 @@ def resumen_ejecutivo(d):
                  f"acabó en {_num(ventanas['peor'])} €.")
 
     L.append("")
+    L.append(f"RESULTADO A {HORIZONTE/12:.0f} AÑOS POR DECILES  "
+             f"(aportado {_num(comp)} €)")
+    L.append("  cada fila es el 10% de los escenarios, del peor al mejor")
+    L.append(f"  {'decil':<11}{'desde':>10}{'hasta':>11}{'mediana':>11}"
+             f"{'beneficio':>12}{'%':>9}")
+    for f in d["deciles"]:
+        nombre = ("1  peor" if f["decil"] == 1 else
+                  f"{len(d['deciles'])} mejor" if f["decile_final"] else
+                  str(f["decil"]))
+        L.append(f"  {nombre:<11}{_num(f['desde']):>10}{_num(f['hasta']):>11}"
+                 f"{_num(f['mediana']):>11}"
+                 f"{('+' if f['beneficio'] >= 0 else '') + _num(f['beneficio']):>12}"
+                 f"{_num(f['beneficio_pct'], 1):>8}%")
+    beneficio_medio = d["est_opt"]["E"] - comp
+    L.append(f"  {'media':<11}{'':>10}{'':>11}{_num(d['est_opt']['E']):>11}"
+             f"{('+' if beneficio_medio >= 0 else '') + _num(beneficio_medio):>12}"
+             f"{_num(beneficio_medio / comp * 100, 1):>8}%")
+
+    L.append("")
     L.append("QUÉ CUESTA Y QUÉ LA ROMPE")
     for c in d["comparaciones"]:
         dif = c["E"] - d["est_opt"]["E"]
@@ -1737,6 +1756,26 @@ def escribir_informe(d, resumen, filas_balanceo=None, ruta=None):
         L.append("- Detalle en `ventanas_reales.csv`.")
         L.append("")
 
+    if d.get("deciles"):
+        comp = d["res"]["comp_gar"]
+        L.append(f"## Resultado por deciles a {HORIZONTE/12:.0f} años")
+        L.append("")
+        L.append(f"Cada fila es el 10% de los {_num(N_SIMS_FINAL)} escenarios, "
+                 f"ordenados de peor a mejor. Sobre {_num(comp)} € aportados.")
+        L.append("")
+        L.append("| decil | desde | hasta | mediana | beneficio | % |")
+        L.append("|---|---|---|---|---|---|")
+        for f in d["deciles"]:
+            nombre = ("1 (peor)" if f["decil"] == 1 else
+                      f"{len(d['deciles'])} (mejor)" if f["decile_final"] else str(f["decil"]))
+            L.append(f"| {nombre} | {_num(f['desde'])} € | {_num(f['hasta'])} € | "
+                     f"{_num(f['mediana'])} € | "
+                     f"{('+' if f['beneficio'] >= 0 else '') + _num(f['beneficio'])} € | "
+                     f"{_num(f['beneficio_pct'], 1)}% |")
+        L.append("")
+        L.append("![Deciles](deciles.png)")
+        L.append("")
+
     L.append("## Gráficos")
     L.append("")
     L.append("![Cartera inicial](cartera_inicial.png)")
@@ -1789,6 +1828,9 @@ def planificar(forzar=False, seed=42, graficos=True, detalle=False):
     d["ventanas_filas"] = ventanas_reales(d["activos"], d["w"], d["retornos"],
                                           d["tipos"], d["ap"], d["V0"])
     d["ventanas"] = resumen_ventanas(d["ventanas_filas"])
+    d["deciles"] = tabla_deciles(d["totales"][HORIZONTE], d["res"]["comp_gar"])
+    for f in d["deciles"]:
+        f["decile_final"] = f["decil"] == len(d["deciles"])
     texto = resumen_ejecutivo(d)
     print(texto)
     rutas = escribir_salidas(d, texto, filas)
@@ -1946,7 +1988,10 @@ def escribir_salidas(d, texto_resumen, filas_balanceo=None):
         escribir_ventanas(d["ventanas_filas"])
     rutas = dict(
         resultado=escribir_resultado(
-            d, extra=dict(balanceos=resumen_bal, ventanas_reales=d.get("ventanas"))),
+            d, extra=dict(balanceos=resumen_bal, ventanas_reales=d.get("ventanas"),
+                          deciles=[{k: v for k, v in f.items() if k != "decile_final"}
+                                   for f in d["deciles"]])),
+        deciles=graficar_deciles(d["deciles"], d["res"]["comp_gar"]),
         cartera=graficar_cartera_inicial(d["activos"], d["w"], d["res"]["comp_gar"]),
         distribucion=graficar_distribucion_final(
             d["totales"][HORIZONTE], d["res"]["comp_gar"]),
@@ -2014,6 +2059,80 @@ def escribir_ventanas(filas, ruta=None):
         for fila in filas:
             f.write(f"{fila['desde']};{fila['hasta']};{fila['final']:.2f};"
                     f"{fila['aportado']:.2f};{fila['final'] - fila['aportado']:.2f}\n")
+    return ruta
+
+
+
+def tabla_deciles(V, comp, n=10):
+    """
+    Reparte los escenarios en n tramos iguales de probabilidad, del peor al
+    mejor, y da el valor mediano de cada tramo y el beneficio sobre lo aportado.
+    """
+    V = np.asarray(V, dtype=float).ravel()
+    cortes = np.percentile(V, np.linspace(0, 100, n + 1))
+    filas = []
+    for i in range(n):
+        bajo, alto = float(cortes[i]), float(cortes[i + 1])
+        ultimo = i == n - 1
+        sel = V[(V >= bajo) & (V <= alto if ultimo else V < alto)]
+        if len(sel) == 0:
+            sel = np.array([bajo])
+        mediana = float(np.median(sel))
+        filas.append(dict(
+            decil=i + 1, desde=bajo, hasta=alto, mediana=mediana,
+            beneficio=mediana - comp,
+            beneficio_pct=(mediana - comp) / comp * 100.0,
+            escenarios=int(len(sel))))
+    return filas
+
+
+def imprimir_deciles(filas, comp, etiqueta=""):
+    """Tabla de deciles para la consola: del escenario más malo al mejor."""
+    print()
+    print(f"RESULTADO A {HORIZONTE/12:.0f} AÑOS POR DECILES — aportado {_num(comp)} €")
+    print("=" * ANCHO)
+    print("  cada fila es el 10% de los escenarios; de más desfavorable a más favorable")
+    print(f"  {'decil':<10}{'desde':>11}{'hasta':>11}{'mediana':>11}"
+          f"{'beneficio':>12}{'%':>9}")
+    for f in filas:
+        nombre = "1  peor" if f["decil"] == 1 else (
+            f"{len(filas)} mejor" if f["decil"] == len(filas) else str(f["decil"]))
+        print(f"  {nombre:<10}{_num(f['desde']):>11}{_num(f['hasta']):>11}"
+              f"{_num(f['mediana']):>11}"
+              f"{('+' if f['beneficio'] >= 0 else '') + _num(f['beneficio']):>12}"
+              f"{_num(f['beneficio_pct'], 1):>8}%")
+    return filas
+
+
+def graficar_deciles(filas, comp, ruta=None):
+    """Barras del valor mediano de cada decil, con lo aportado como referencia."""
+    ruta = ruta or os.path.join(DIR_SALIDA, "deciles.png")
+    fig, ax = plt.subplots(figsize=(10, 5.2))
+    valores = [f["mediana"] for f in filas]
+    colores = ["#c53030" if v < comp else "#2f855a" for v in valores]
+    ax.bar(range(1, len(filas) + 1), valores, color=colores, alpha=0.85)
+    ax.axhline(comp, color="#1a202c", lw=1.5, ls="--",
+               label=f"aportado: {_num(comp)} €")
+    for i, f in enumerate(filas, start=1):
+        alto = f["mediana"]
+        ax.text(i, alto, f"{_num(f['beneficio_pct'], 0)}%", ha="center",
+                va="bottom", fontsize=8)
+    ax.set_xticks(range(1, len(filas) + 1))
+    etiquetas = ["1" + chr(10) + "peor"] + [str(i) for i in range(2, len(filas))]
+    etiquetas.append(f"{len(filas)}" + chr(10) + "mejor")
+    ax.set_xticklabels(etiquetas, fontsize=8)
+    ax.set_xlabel("decil de escenarios (cada uno, el 10% de las simulaciones)")
+    ax.set_ylabel("valor final (€)")
+    ax.yaxis.set_major_formatter(mtick.FuncFormatter(lambda x, _: _num(x)))
+    ax.set_title(f"Valor final a {HORIZONTE/12:.0f} años por deciles — "
+                 f"{_num(comp)} € aportados")
+    ax.legend(loc="upper left", fontsize=9)
+    ax.grid(axis="y", alpha=0.25)
+    for lado in ("top", "right"):
+        ax.spines[lado].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(ruta, dpi=120)
+    plt.close(fig)
     return ruta
 
 

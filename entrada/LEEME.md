@@ -126,3 +126,10 @@ horizonte.
 
 Por eso, si tu capacidad de ahorro cambia, basta con editar `aportaciones.csv`:
 no hace falta recalcular ni reoptimizar nada.
+
+## Deciles
+
+`deciles.png`, la tabla del informe y `resultado.json` reparten los 30.000
+escenarios en diez tramos iguales, del peor al mejor, y dan el valor mediano de
+cada tramo con el beneficio sobre lo aportado. El decil 1 es el 10% de
+escenarios más malos; el 10, el 10% más favorables.

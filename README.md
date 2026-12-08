@@ -58,6 +58,7 @@ simulador-cartera/
     ├── resultado.json    pesos, euros, garantía y percentiles
     ├── cartera_inicial.png     reparto inicial en euros
     ├── distribucion_final.png  valor final simulado
+    ├── deciles.png        valor final por deciles, del peor al mejor
     ├── balanceos.csv     probabilidad de traspaso mes a mes
     ├── ventanas_reales.csv  la cartera pasada por cada periodo real
     ├── politica.json     la política que ejecuta el rebalanceo
