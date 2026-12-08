@@ -1,11 +1,8 @@
 *.pyc
-*.zip
 __pycache__/
+*.zip
+*.bundle
+.DS_Store
 activos.ejemplo.json
 activos.json
-estado.json
-graficos/
-historial.csv
-informe.md
-salida/
 trabajo/

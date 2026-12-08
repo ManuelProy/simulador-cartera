@@ -1,90 +1,182 @@
 {
-  "fecha": "2026-11-29",
+  "fecha": "2026-12-08",
   "horizonte_meses": 120,
   "horizonte_anios": 10.0,
   "garantia_horizonte_meses": 120,
-  "capital_inicial": 1000.0,
-  "capital_comprometido": 13900.0,
+  "capital_inicial": 500.0,
+  "capital_comprometido": 12500.0,
   "garantia_exigida": 0.9,
-  "garantia_obtenida": 0.9153,
-  "garantia_cumplida": true,
+  "garantia_obtenida": 0.8602,
+  "garantia_cumplida": false,
   "pesos": {
-    "RV_MUNDO": 0.841557,
-    "RF_IG": 0.137798,
-    "RF_EFECTIVO": 0.020645
+    "RV_MUNDO": 0.75,
+    "RF_IG": 0.25,
+    "RF_EFECTIVO": 0.0
   },
   "euros_iniciales": {
-    "RV_MUNDO": 11697.64,
-    "RF_IG": 1915.39,
-    "RF_EFECTIVO": 286.97
+    "RV_MUNDO": 9375.0,
+    "RF_IG": 3125.0,
+    "RF_EFECTIVO": 0.0
   },
   "esperado": {
-    "E": 21149.45,
-    "P10": 14320.37,
-    "P50": 20964.11,
-    "P90": 28134.4,
-    "CVaR5": 11071.57,
-    "Min": 6207.94
+    "E": 17810.24,
+    "P10": 11706.6,
+    "P50": 17389.3,
+    "P90": 24470.8,
+    "CVaR5": 9103.36,
+    "Min": 4880.35
   },
   "por_horizonte": {
     "12_meses": {
       "anios": 1.0,
-      "aportado": 3100.0,
-      "probabilidad_no_perder": 0.7499,
-      "mediana": 3336.66,
-      "percentil_10": 3043.67
+      "aportado": 1700.0,
+      "probabilidad_no_perder": 0.6851,
+      "mediana": 1803.47,
+      "percentil_10": 1508.27
     },
     "24_meses": {
       "anios": 2.0,
-      "aportado": 4300.0,
-      "probabilidad_no_perder": 0.8163,
-      "mediana": 4825.34,
-      "percentil_10": 4109.04
+      "aportado": 2900.0,
+      "probabilidad_no_perder": 0.7315,
+      "mediana": 3179.16,
+      "percentil_10": 2598.13
     },
     "36_meses": {
       "anios": 3.0,
-      "aportado": 5500.0,
-      "probabilidad_no_perder": 0.8456,
-      "mediana": 6442.72,
-      "percentil_10": 5151.22
+      "aportado": 4100.0,
+      "probabilidad_no_perder": 0.7638,
+      "mediana": 4621.04,
+      "percentil_10": 3635.9
     },
     "60_meses": {
       "anios": 5.0,
-      "aportado": 7900.0,
-      "probabilidad_no_perder": 0.858,
-      "mediana": 9994.95,
-      "percentil_10": 7405.13
+      "aportado": 6500.0,
+      "probabilidad_no_perder": 0.7952,
+      "mediana": 7771.8,
+      "percentil_10": 5788.6
     },
     "120_meses": {
       "anios": 10.0,
-      "aportado": 13900.0,
-      "probabilidad_no_perder": 0.9153,
-      "mediana": 20964.11,
-      "percentil_10": 14320.37
+      "aportado": 12500.0,
+      "probabilidad_no_perder": 0.8602,
+      "mediana": 17389.3,
+      "percentil_10": 11706.6
     }
   },
   "datos": {
-    "desde": "2003-12-02",
+    "desde": "2008-01-03",
     "hasta": "2024-12-31",
-    "sesiones": 5271,
-    "bloques": 19,
+    "sesiones": 4212,
+    "bloques": 15,
     "n_sims": 30000,
     "semilla": 42
   },
   "balanceos": {
-    "media_por_anio": 0.13,
-    "importe_medio_por_anio": 89.35,
+    "media_por_anio": 0.16,
+    "importe_medio_por_anio": 93.21,
     "coste_medio_por_anio": 0.0,
     "ruta": "/workspace/project/salida/balanceos.csv"
   },
   "ventanas_reales": {
-    "n": 132,
-    "probabilidad": 0.9924242424242424,
-    "mediana": NaN,
-    "peor": 17971.98546165463,
-    "peor_desde": "2004-03-04",
-    "peor_hasta": "2014-04-14",
-    "mejor": NaN,
-    "aportado": 13900.0
-  }
+    "n": 81,
+    "probabilidad": 1.0,
+    "mediana": 18294.332321420934,
+    "peor": 15512.97661931643,
+    "peor_desde": "2010-02-05",
+    "peor_hasta": "2020-03-24",
+    "mejor": 20649.852405789774,
+    "aportado": 12500.0
+  },
+  "deciles": [
+    {
+      "decil": 1,
+      "desde": 4880.346897635945,
+      "hasta": 11706.602989124056,
+      "mediana": 10382.887567185253,
+      "beneficio": -2117.112432814747,
+      "beneficio_pct": -16.936899462517978,
+      "escenarios": 3000
+    },
+    {
+      "decil": 2,
+      "desde": 11706.602989124056,
+      "hasta": 13461.451682179073,
+      "mediana": 12674.261305138833,
+      "beneficio": 174.26130513883254,
+      "beneficio_pct": 1.3940904411106603,
+      "escenarios": 3000
+    },
+    {
+      "decil": 3,
+      "desde": 13461.451682179073,
+      "hasta": 14852.509247265714,
+      "mediana": 14182.275319169934,
+      "beneficio": 1682.275319169934,
+      "beneficio_pct": 13.458202553359472,
+      "escenarios": 3000
+    },
+    {
+      "decil": 4,
+      "desde": 14852.509247265714,
+      "hasta": 16119.383222438415,
+      "mediana": 15506.758004219797,
+      "beneficio": 3006.758004219797,
+      "beneficio_pct": 24.054064033758376,
+      "escenarios": 3000
+    },
+    {
+      "decil": 5,
+      "desde": 16119.383222438415,
+      "hasta": 17389.296442346633,
+      "mediana": 16774.68053710917,
+      "beneficio": 4274.680537109169,
+      "beneficio_pct": 34.19744429687335,
+      "escenarios": 3000
+    },
+    {
+      "decil": 6,
+      "desde": 17389.296442346633,
+      "hasta": 18676.766740454488,
+      "mediana": 18003.51951576323,
+      "beneficio": 5503.51951576323,
+      "beneficio_pct": 44.02815612610584,
+      "escenarios": 3000
+    },
+    {
+      "decil": 7,
+      "desde": 18676.766740454488,
+      "hasta": 20087.49699494716,
+      "mediana": 19351.096683225238,
+      "beneficio": 6851.096683225238,
+      "beneficio_pct": 54.808773465801906,
+      "escenarios": 3000
+    },
+    {
+      "decil": 8,
+      "desde": 20087.49699494716,
+      "hasta": 21870.446438590167,
+      "mediana": 20926.141774119744,
+      "beneficio": 8426.141774119744,
+      "beneficio_pct": 67.40913419295795,
+      "escenarios": 3000
+    },
+    {
+      "decil": 9,
+      "desde": 21870.446438590167,
+      "hasta": 24470.79945240571,
+      "mediana": 22982.549291963755,
+      "beneficio": 10482.549291963755,
+      "beneficio_pct": 83.86039433571003,
+      "escenarios": 3000
+    },
+    {
+      "decil": 10,
+      "desde": 24470.79945240571,
+      "hasta": 46697.91577337275,
+      "mediana": 26826.112605584938,
+      "beneficio": 14326.112605584938,
+      "beneficio_pct": 114.6089008446795,
+      "escenarios": 3000
+    }
+  ]
 }
