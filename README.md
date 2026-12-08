@@ -24,10 +24,14 @@ sobre la historia real y una tabla de deciles del peor al mejor caso.
 - **Da las órdenes del mes.** Rebalanceo por bandas: qué fondo comprar, por cuánto
   y sin vender cuando no hace falta.
 
-## Resultados de la cartera de ejemplo
+## Mis números
 
-75 % MSCI World · 25 % renta fija corta en euros · 500 € iniciales · 100 €/mes ·
-10 años · 30.000 escenarios.
+Esta no es una cartera de ejemplo: es la mía, con lo que tengo invertido y lo que
+aporto. 75 % MSCI World · 25 % renta fija corta en euros · 500 € iniciales ·
+100 €/mes · 10 años · 30.000 escenarios.
+
+Está aquí porque una proyección sin cifras reales no se puede comprobar. Si los
+números fueran inventados, el ejercicio no valdría nada.
 
 | decil | desde | hasta | mediana | beneficio |
 |---|---|---|---|---|
