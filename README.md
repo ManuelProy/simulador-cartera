@@ -1,252 +1,143 @@
-# Simulador de cartera con garantía de no pérdida
+# Simulador de cartera DCA
 
-Decide cuánto va a cada fondo y qué operar cada mes, con un objetivo explícito:
+**Cuánto puedes acabar teniendo aportando lo mismo cada mes, con qué probabilidad
+y dentro de qué rango.** Un simulador de aportaciones periódicas sobre fondos
+indexados que responde con números: 30.000 escenarios, bootstrap por bloques
+sobre la historia real y una tabla de deciles del peor al mejor caso.
 
-> **maximizar la rentabilidad esperada sujeto a no perder dinero en al menos el
-> 90% de los escenarios a 3 años.**
+[![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-2f855a.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab.svg)](https://www.python.org/)
+[![Proyección](https://github.com/ManuelProy/simulador-cartera/actions/workflows/proyeccion.yml/badge.svg)](https://github.com/ManuelProy/simulador-cartera/actions/workflows/proyeccion.yml)
 
-Simula con la historia real (block bootstrap de 2007-2024, que incluye 2008 y
-2022), exige la garantía en el plazo elegido y escribe una política estable que
-luego se ejecuta sin volver a simular.
+![Proyección mes a mes de la cartera](salida/proyeccion.png)
 
-## Instalación
+## Qué hace
 
-```bash
-pip install -r requirements.txt
-```
+- **Simula aportaciones mensuales** a una cartera de fondos con los pesos que
+  fijas tú, no los que decide un algoritmo que cambia de opinión.
+- **Devuelve intervalos, no promesas.** Diez deciles del resultado a diez años,
+  del 10 % más desfavorable al 10 % más favorable, con el beneficio sobre lo
+  aportado.
+- **Comprueba una garantía explícita.** Le dices «quiero un 90 % de probabilidad
+  de no perder a diez años» y el programa responde si tu cartera lo cumple y
+  cuánto le falta.
+- **Da las órdenes del mes.** Rebalanceo por bandas: qué fondo comprar, por cuánto
+  y sin vender cuando no hace falta.
 
-O en un entorno propio, para no tocar tu Python del sistema:
+## Resultados de la cartera de ejemplo
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
+75 % MSCI World · 25 % renta fija corta en euros · 500 € iniciales · 100 €/mes ·
+10 años · 30.000 escenarios.
 
-Si falta alguna librería, el programa lo dice con el comando exacto en vez de
-fallar a mitad de la descarga.
+| decil | desde | hasta | mediana | beneficio |
+|---|---|---|---|---|
+| 1 (peor) | 4.880 € | 11.707 € | 10.383 € | −2.117 € |
+| 2 | 11.707 € | 13.461 € | 12.674 € | +174 € |
+| 3 | 13.461 € | 14.853 € | 14.182 € | +1.682 € |
+| 4 | 14.853 € | 16.119 € | 15.507 € | +3.007 € |
+| 5 | 16.119 € | 17.389 € | 16.775 € | +4.275 € |
+| 6 | 17.389 € | 18.677 € | 18.004 € | +5.504 € |
+| 7 | 18.677 € | 20.087 € | 19.351 € | +6.851 € |
+| 8 | 20.087 € | 21.870 € | 20.926 € | +8.426 € |
+| 9 | 21.870 € | 24.471 € | 22.983 € | +10.483 € |
+| 10 (mejor) | 24.471 € | 46.698 € | 26.826 € | +14.326 € |
 
-## Cálculo automático en GitHub
+Sobre 12.500 € aportados: mediana de 17.389 €, probabilidad de no perder el
+86,0 % y un 10 % peor de los casos que termina 793 € por debajo de lo aportado.
+La distribución es asimétrica: se pierde poco y se gana mucho, pero no siempre.
 
-`.github/workflows/proyeccion.yml` ejecuta el plan el día 1 de cada mes, al
-cambiar algo en `entrada/` o a mano desde la pestaña Actions. Deja el informe,
-los gráficos y la tabla de deciles en `salida/` y los sube como artefacto
-descargable de la ejecución.
+![Valor final por deciles](salida/deciles.png)
+
+## Cómo funciona
+
+1. **Datos reales.** Precios de Yahoo Finance, con conversión de divisa cuando
+   el fondo no está en euros. Los fondos sin serie propia se simulan con un
+   índice proxy de más historia, y la sustitución queda anotada en
+   `entrada/activos.csv`.
+2. **Bootstrap por bloques de un año.** Se remuestrean años completos, no meses
+   sueltos, para conservar la autocorrelación y los episodios de crisis.
+3. **30.000 escenarios** con la misma secuencia de aportaciones.
+4. **Ventanas reales.** Además del bootstrap se recorre la historia con ventanas
+   móviles de diez años: lo que de verdad ocurrió en 81 periodos distintos.
+5. **Deciles.** El resultado se ordena y se corta en diez tramos iguales de
+   probabilidad, con su mediana y el beneficio sobre lo aportado.
+6. **Costes incluidos.** TER de cada fondo, custodia, gastos de operación y
+   arrastre. La rotación se paga.
+
+Detalle técnico en [docs/METODOLOGIA.md](docs/METODOLOGIA.md). El informe
+completo, generado por el propio programa, está en
+[salida/informe.md](salida/informe.md).
 
 ## Uso
 
 ```bash
-python cartera.py --modo planificar     # calcula los pesos objetivo -> politica.json
-python cartera.py --modo rebalanceo     # lee la cartera real -> órdenes del mes
-python cartera.py --test                # comprueba que todo sigue cuadrando
-python cartera.py --rutas               # dónde lee y escribe cada fichero
-python cartera.py --notebook            # regenera el notebook de Colab
-python cartera.py --modo planificar --detalle   # añade el volcado técnico
+pip install -r requirements.txt
+
+python cartera.py                              # plan y órdenes del mes
+python cartera.py --modo planificar            # recalcula si han cambiado los datos
+python cartera.py --modo planificar --forzar   # recalcula siempre
+python cartera.py --modo rebalanceo            # órdenes con tu cartera real
+python cartera.py --validar                    # cobertura de datos por fondo
+python cartera.py --test                       # 9 comprobaciones del motor
 ```
 
-La primera vez en modo rebalanceo:
+Lo que rellenas está en `entrada/`, explicado campo por campo en
+[docs/MANUAL.md](docs/MANUAL.md). Lo que produce está en `salida/`: informe,
+JSON con los resultados, curva de la cartera, distribución final, deciles,
+proyección y balanceos.
 
-```bash
-python cartera.py --modo rebalanceo --init-estado   # crea estado.json (demo)
-python cartera.py --modo rebalanceo --init-estado --desde-cero   # sin nada invertido
-```
+### Pesos fijos
 
-## Estructura de carpetas
-
-```
-simulador-cartera/
-├── cartera.py            el motor, no hace falta tocarlo
-├── entrada/              LO QUE ALIMENTAS TÚ
-│   ├── activos.csv       fichas de tus fondos
-│   ├── aportaciones.csv  cuánto y cuándo pones dinero
-│   └── parametros.json   capital, horizonte y garantía
-└── salida/               LO QUE GENERA EL PROGRAMA
-    ├── informe.md        resumen legible con los gráficos
-    ├── resultado.json    pesos, euros, garantía y percentiles
-    ├── cartera_inicial.png     reparto inicial en euros
-    ├── distribucion_final.png  valor final simulado
-    ├── deciles.png        valor final por deciles, del peor al mejor
-    ├── proyeccion.png     abanico P10-P90 mes a mes
-    ├── balanceos.csv     probabilidad de traspaso mes a mes
-    ├── ventanas_reales.csv  la cartera pasada por cada periodo real
-    ├── politica.json     la política que ejecuta el rebalanceo
-    ├── estado.json       tus posiciones reales (lo editas tú)
-    └── historial.csv     qué se ordenó cada mes
-```
-
-**Guía detallada, campo por campo: `entrada/LEEME.md`.**
-
-Solo se editan los tres ficheros de `entrada/`. Todo lo demás es salida del
-programa: si lo cambias a mano, la próxima ejecución lo sobrescribe.
-
-### `entrada/activos.csv`
-
-Cuatro columnas obligatorias y el resto opcional:
-
-```csv
-id;nombre;clase;ticker
-RV_MUNDO;MSCI World;RV;^990100-USD-STRD
-RF_IG;Credito corporativo IG;RF;LQD
-RF_EFECTIVO;Monetario o cuenta remunerada;RF;EFECTIVO;fijo;;;0,10;5;0;100;1,5
-```
-
-| columna | obligatoria | qué es |
-|---|---|---|
-| `id` | sí | nombre corto sin espacios |
-| `nombre` | no | como quieres verlo en los gráficos |
-| `clase` | sí | `RV` o `RF` |
-| `ticker` | sí | símbolo de Yahoo Finance (o `EFECTIVO` si es efectivo) |
-| `modo` | no | `precio` (por defecto), `tipos` o `fijo` |
-| `ter_pct` | no | gasto corriente en %, por defecto 0,20 |
-| `banda_pct` | no | desviación tolerada antes de traspasar, por defecto 5 |
-| `w_min_pct` / `w_max_pct` | no | peso mínimo y máximo admitido |
-| `tasa_pct` | solo `modo=fijo` | rentabilidad anual del efectivo |
-
-### `entrada/aportaciones.csv`
-
-Una fila por mes. Los meses que no aparecen son cero.
-
-```csv
-fecha;importe
-2026-12;1000
-2027-01;100
-```
-
-### `entrada/parametros.json`
+Si ya has decidido tu reparto, el programa deja de optimizar y solo evalúa:
 
 ```json
-{
-  "capital_inicial": 1000,
-  "horizonte_meses": 120,
-  "garantia_horizonte_meses": 120,
-  "garantia_probabilidad": 0.90,
-  "escenarios": 30000,
-  "semilla": 42
-}
+"pesos_fijos": {"RV_MUNDO": 0.75, "RF_IG": 0.25}
 ```
 
-`escenarios` son los sorteos del bootstrap. Subirlo reduce el ruido del sorteo,
-no la incertidumbre de verdad: eso lo mide `ventanas_reales.csv`, que pasa la
-cartera por cada periodo de 10 años que cabe en la historia.
+Te dice qué garantía tiene esa cartera y qué estás aceptando. Es el modo
+recomendado: el óptimo matemático se mueve con cada detalle de la muestra.
 
-El separador y el decimal dan igual: se aceptan `;` y `,`, o `,` y `.`.
-`python cartera.py --rutas` te dice dónde está cada cosa y
-`python cartera.py --validar` comprueba que hay datos de cada fondo.
+## Estructura
 
-## El objetivo y la restricción
-
-Tres parámetros al principio de `cartera.py`:
-
-| parámetro | por defecto | qué hace |
-|---|---|---|
-| `HORIZONTE_GARANTIA` | `36` | meses en los que se exige no perder |
-| `PROB_GARANTIA` | `0.90` | probabilidad mínima de no perder en ese plazo |
-| `MARGEN_GARANTIA` | `0.01` | holgura para no elegir una cartera clavada en el límite |
-
-La garantía es **la restricción que manda**. Los suelos P10 y CVaR 5% del
-horizonte completo están como cota y casi nunca filtran.
-
-Con el registro por defecto y 90% a 3 años el resultado es incómodo y honesto:
-para cumplirlo hacen falta unos dos tercios en activos sin riesgo. La renta
-variable que aguanta ese 90% a tres años es del orden del 10%, no del 65%.
-
-Si el plazo de garantía no se cumple con ninguna cartera, el script no finge:
-avisa, dice cuánto es lo máximo alcanzable, y elige la cartera que **más**
-cumple la garantía en vez de la más rentable.
-
-## Empezar de cero
-
-Hay dos formas de no tener nada invertido, y no son la misma:
-
-- **Tienes el capital y lo vas a colocar ahora.** El plan ya asume 18.000 €
-  disponibles; solo crea el estado vacío y ejecuta la compra inicial:
-
-  ```bash
-  python cartera.py --modo rebalanceo --init-estado --desde-cero
-  ```
-
-- **El capital entra poco a poco con las aportaciones.** Pon `V_INICIAL = 0` y
-  ajusta `PLAN_ANUAL` a tu ritmo real, por ejemplo `{0: 1200, 1: 1200, 2: 1200}`
-  para 100 €/mes. El motor arranca vacío y la cartera se construye sola.
-
-El simulador binario antiguo (`simulador.py`) también arranca por defecto en cero;
-si quieres el estado histórico del que salió, pásalo explícito:
-`python simulador.py --rf 9000 --rv 9000`.
-
-## Registros de activos
-
-Hay dos listas incrustadas y puedes sustituirlas con `activos.json`:
-
-- `ACTIVOS_LARGO` **(por defecto)** — proxies de índice con historia desde 2007:
-  MSCI World, emergentes, crédito IG, ligado a inflación, high yield y efectivo.
-  Son USD convertidos a EUR, así que meten riesgo divisa; a cambio la muestra
-  incluye 2008. 16 bloques independientes.
-- `ACTIVOS_EUR_CORTO` — los ETF de fondos europeos (IWDA, IEAC, IBCI...). Más
-  fieles a lo que comprarás, pero empiezan en 2009: **no contienen ninguna
-  crisis**, y toda garantía calculada con ellos sale optimista.
-
-## Poner tus fondos
-
-**Opción A — sin tocar código.** Genera la plantilla, edítala y renómbrala:
-
-```bash
-python cartera.py --plantilla      # escribe activos.ejemplo.json
-mv activos.ejemplo.json activos.json
-python cartera.py --validar        # comprueba que hay datos de cada fondo
+```
+├── cartera.py               motor: simulación, optimización, rebalanceo
+├── simulador.py             versión original de dos clases, referencia de regresión
+├── simulador_cartera.ipynb  cuaderno para ejecutar en Colab
+├── entrada/                 lo que rellenas: activos, aportaciones, parámetros
+├── salida/                  lo que produce: informe, gráficos, JSON
+├── docs/                    manual de uso y metodología
+├── herramientas/            utilidades de desarrollo
+└── .github/workflows/       cálculo automático mensual
 ```
 
-Mientras exista `activos.json`, el script ignora el registro incrustado.
+## Cálculo automático
 
-**Opción B — editar la lista** al principio de `cartera.py`. Es lo mismo.
+El workflow ejecuta el plan el día 1 de cada mes, al cambiar algo en `entrada/` o
+a mano desde la pestaña Actions. Deja el resultado en `salida/` y publica los
+gráficos como artefacto descargable de la ejecución.
 
-### Qué significa cada campo
+## Qué no hace
 
-| campo | qué poner | de dónde sale |
-|---|---|---|
-| `id` | nombre corto, sin espacios | tú |
-| `nombre` | nombre del fondo | tú |
-| `clase` | `"RV"` o `"RF"` | tú |
-| `modo` | `"precio"`, `"tipos"` (RF con duración) o `"fijo"` (tasa constante) | tú |
-| `ticker` | símbolo de Yahoo Finance (no se usa si `modo="fijo"`) | Yahoo Finance |
-| `moneda` | `"EUR"` o `"USD"` | ficha |
-| `fx` | `"EUR"`, `"convertir"` o `"cubierto"` | ficha |
-| `tasa` | rentabilidad anual del efectivo, solo si `modo="fijo"` | supuesto tuyo |
-| `ter` | gasto corriente, en tanto por uno (`0.0020` = 0,20%) | DFI / KID |
-| `custodia` | comisión de tu plataforma | tu plataforma |
-| `banda` | desviación que toleras antes de traspasar (`0.05` = 5 pp) | tú |
-| `w_min` / `w_max` | peso mínimo y máximo admitido | tú |
-| `duracion` / `convexidad` | solo si `modo="tipos"` | ficha del fondo RF |
+- **No predice el futuro.** Proyecta la historia hacia delante con sus mismos
+  vicios; no anticipa lo que va a pasar.
+- **No conoce tu situación fiscal.** Trata el traspaso entre fondos como no
+  sujeto, que es lo correcto en España, pero no calcula IRPF ni retenciones.
+- **No garantiza nada.** Una probabilidad del 86 % calculada sobre 2010-2024 no
+  es una promesa sobre tu próxima década.
+- **No es asesoramiento financiero.** Es una herramienta para entender qué
+  implica una decisión, no una recomendación de inversión.
 
-Un fondo español de inversión colectiva **no suele tener ticker en Yahoo**. Usa el
-ETF o índice equivalente como proxy y anótalo en `nombre`. La simulación será la del
-índice, no la del fondo; para pesos y riesgo es suficiente, para el TER exacto no.
+## Limitaciones conocidas
 
-## Notebook para Google Colab
+- La muestra empieza en 2000 para la bolsa y en 2008 para buena parte de la renta
+  fija en euros. Son **dos o tres ventanas independientes de diez años**, no
+  doscientas: la precisión de las colas es limitada.
+- Cambiar solo el proxy de renta fija mueve la cartera entera: 84 %, 90 % y 24 %
+  de bolsa con tres proxies parecidos. Está documentado en [AGENTS.md](AGENTS.md)
+  y la conclusión operativa es no reoptimizar por el número.
+- Yahoo Finance devuelve series corregidas por dividendos y con huecos. Las
+  clases institucionales rara vez tienen serie propia.
 
-`simulador_cartera.ipynb` es autosuficiente: lleva el motor dentro y no necesita
-GitHub ni subir ficheros. Súbelo a Colab, ejecuta las celdas en orden y descarga
-el `politica.json` resultante.
+## Licencia
 
-## Avisos que el propio script te dará
-
-- **Ventana de datos.** Manda el fondo que empieza más tarde. `--validar` te dice
-  cuál te está recortando la historia. Con 16 bloques, la cola está mal estimada:
-  el resultado es indicativo, no una promesa.
-- **Divisa.** Si todos los activos son USD convertidos, a tres años el EUR/USD
-  pesa más que los bonos. Por eso el efectivo en EUR es el único que sostiene
-  una garantía del 90%.
-- **No es asesoramiento.** El resultado depende de 2007-2024 y de los parámetros
-  que le metas.
-
-## Revisión mensual
-
-```bash
-# cada mes
-python cartera.py --modo rebalanceo --forzar
-# tras ejecutar las órdenes en tu plataforma
-python cartera.py --modo rebalanceo --cerrar
-```
-
-`--forzar` es necesario para emitir un mes nuevo si ya hay órdenes pendientes.
-La política solo se recalcula cuando caduca (3 meses) o cambian los parámetros:
-`python cartera.py --modo planificar --forzar`.
+MIT. Ver [LICENSE](LICENSE).
